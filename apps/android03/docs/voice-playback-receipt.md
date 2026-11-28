@@ -48,3 +48,33 @@ advertised as a usable voice application. Still required: physical Android
 routing and interruption handling, microphone echo, accurate owner-speaker
 verification and production-safe server rollout. Those are not proven by
 this source patch.
+
+## Streaming startup reserve — November 28, 2026
+
+A measured eight-chunk warm English Phonon/Easton PCM stream through the
+existing Jetson-to-Nitro tunnel arrived faster than playback overall, but
+the initial packets were irregular: eighty, eighty, and two hundred forty
+milliseconds of audio arrived before the next larger packet. A hypothetical
+player beginning playback on the first frame would exhaust its PCM by about
+three hundred and twelve milliseconds before the fourth packet arrived.
+This is a *timing calculation from the real network PCM stream*, not an
+Android hardware playback underrun or an owner-rated listening result.
+The original client immediately started on the first nonempty packet.
+
+The current shared Android03/Voice Agent player delays automatic streaming
+start until at least five hundred milliseconds of PCM are buffered. It
+still starts a nonempty shorter reply once the remote audio-end event has
+arrived, never leaves an empty reply playing, and respects the user's choice
+of manual playback. The queued UI start captures the audio stream serial
+and refuses to begin if stop, cancellation, replacement or another playback
+start has changed that serial. A manual Play consumes the pending automatic
+start so delayed arrival cannot restart playback behind the user.
+
+The buffer is deliberately bounded and does not grow with full utterance
+length; it trades some initial latency for fewer early underruns. Observing
+new model output, video/audio route changes, different voice selection or
+shorter sample generation may alter the optimal startup buffer. Verify
+actual first audible sound, pause continuity, automatic interruption, and
+real headset/speaker routes on the Blackview before declaring complete
+hands-free voice. This source adjustment is not an installation or
+permission to send messages or perform SWAAG actions.

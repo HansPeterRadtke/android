@@ -163,13 +163,15 @@ final class VoicePcmPlayerView extends LinearLayout {
   boolean append(byte[] pcm) {
     boolean ok;
     boolean autoStart;
+    long expectedSerial;
     synchronized (lock) {
       ok = buffer.appendBounded(pcm, maxBytes);
-      autoStart = ok && autoStartPolicy.shouldStart(buffer.bytes() > 0);
+      autoStart = ok && autoStartPolicy.shouldStart(bytesToMs(buffer.bytes()), !streamOpen);
+      expectedSerial = serial;
     }
     if (ok) {
       post(() -> {
-        if (autoStart) startPlaying();
+        if (autoStart) startPlayingIfCurrent(expectedSerial);
         else updateUi();
       });
     }
@@ -177,8 +179,18 @@ final class VoicePcmPlayerView extends LinearLayout {
   }
 
   void endStream() {
-    streamOpen = false;
-    post(this::updateUi);
+    boolean autoStart;
+    long expectedSerial;
+    synchronized (lock) {
+      streamOpen = false;
+      // Even a one-word answer shorter than the startup reserve must play.
+      autoStart = autoStartPolicy.shouldStart(bytesToMs(buffer.bytes()), true);
+      expectedSerial = serial;
+    }
+    post(() -> {
+      if (autoStart) startPlayingIfCurrent(expectedSerial);
+      else updateUi();
+    });
   }
 
   void cancelStream() {
@@ -224,8 +236,17 @@ final class VoicePcmPlayerView extends LinearLayout {
   }
 
   private void startPlaying() {
+    startPlayingIfCurrent(-1L);
+  }
+
+  private void startPlayingIfCurrent(long expectedSerial) {
     synchronized (lock) {
+      // UI messages posted from a previous audio stream may run AFTER the
+      // user stops listening or a replacement stream has taken ownership.
+      if (expectedSerial >= 0L
+          && !VoiceStreamingPlaybackPolicy.isCurrentStart(expectedSerial, serial)) return;
       if (buffer.bytes() == 0 && !streamOpen) return;
+      autoStartPolicy.suppressPendingAutoStart();
       if (positionBytes >= buffer.bytes() && !streamOpen) positionBytes = 0;
       serial++;
       playing = true;
