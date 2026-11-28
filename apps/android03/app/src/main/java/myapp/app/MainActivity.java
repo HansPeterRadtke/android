@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
   private enum ForegroundMode {
     READY, CONNECTING, VERIFYING, LISTENING, RECORDING_LOCAL, TRANSCRIBING,
     THINKING, BUFFERING, SPEAKING, RECONNECTING, UNAVAILABLE, PERMISSION,
-    MICROPHONE_ERROR, REVIEW, FINISHING
+    MICROPHONE_ERROR, AUDIO_OUTPUT_ERROR, REVIEW, FINISHING
   }
 
   private VoiceAppConfig appConfig;
@@ -168,6 +168,7 @@ public class MainActivity extends Activity {
   private Runnable stopTimeoutRunnable;
   private Runnable connectionMonitor;
   private volatile String diagnosticConnectionState = "not connected";
+  private volatile boolean audioOutputFailed = false;
 
   private String conversationId;
   private volatile boolean autoTranscribe = true;
@@ -388,6 +389,25 @@ public class MainActivity extends Activity {
       showListeningState();
     });
     assistantPlayer.setPlaybackCompletedListener(this::ackAssistantPlayback);
+    assistantPlayer.setPlaybackFailureListener(liveAssistant -> {
+      // A broken speaker must not be reported as completed playback. Muting
+      // this audio stream is not an instruction to cancel SWAAG's model work.
+      if (activePcmPlayer == assistantPlayer) activePcmPlayer = null;
+      audioOutputFailed = true;
+      String control = VoicePlaybackWriteHealth.remoteControlForHardwareFailure(liveAssistant);
+      if (!control.isEmpty()) {
+        // A failed manual REPLAY must not erase a durable playback receipt
+        // still awaiting acknowledgment for an earlier live assistant turn.
+        forgetCurrentPlaybackReceipt();
+        sendControl(control, "speaker_output_failed", -1, 0.0, 0.0);
+      }
+      setForegroundMode(ForegroundMode.AUDIO_OUTPUT_ERROR, null);
+    });
+    userPlayer.setPlaybackFailureListener(ignoredLive -> {
+      if (activePcmPlayer == userPlayer) activePcmPlayer = null;
+      audioOutputFailed = true;
+      setForegroundMode(ForegroundMode.AUDIO_OUTPUT_ERROR, null);
+    });
     LinearLayout audioContext = new LinearLayout(this);
     audioContext.setOrientation(LinearLayout.VERTICAL);
     audioContext.addView(userPlayer, fullWrap());
@@ -2071,6 +2091,9 @@ public class MainActivity extends Activity {
   }
 
   private void beginStreamingPlayback(JSONObject obj) {
+    // A new explicit stream is a safe opportunity to retry a recovered
+    // speaker; a hardware failure remains visibly latched until then.
+    audioOutputFailed = false;
     String type = obj.optString("type", "audio");
     String kind = obj.optString("kind", "assistant");
     boolean user = "replay".equals(type) && "user".equals(kind);
@@ -2374,6 +2397,8 @@ public class MainActivity extends Activity {
         titleRes = R.string.status_permission; detailRes = R.string.detail_permission; break;
       case MICROPHONE_ERROR:
         titleRes = R.string.status_microphone_error; detailRes = R.string.detail_microphone_error; break;
+      case AUDIO_OUTPUT_ERROR:
+        titleRes = R.string.status_audio_output_error; detailRes = R.string.detail_audio_output_error; break;
       case REVIEW:
         titleRes = R.string.status_review; detailRes = R.string.detail_review; break;
       case FINISHING:
@@ -2392,6 +2417,10 @@ public class MainActivity extends Activity {
   private void showListeningState() {
     if (userClaimedDraft) {
       setForegroundMode(ForegroundMode.REVIEW, getString(R.string.detail_review));
+      return;
+    }
+    if (audioOutputFailed) {
+      setForegroundMode(ForegroundMode.AUDIO_OUTPUT_ERROR, null);
       return;
     }
     if (!running.get()) {
@@ -2422,7 +2451,8 @@ public class MainActivity extends Activity {
           || foregroundMode == ForegroundMode.RECONNECTING
           || foregroundMode == ForegroundMode.UNAVAILABLE
           || foregroundMode == ForegroundMode.PERMISSION
-          || foregroundMode == ForegroundMode.MICROPHONE_ERROR;
+          || foregroundMode == ForegroundMode.MICROPHONE_ERROR
+          || foregroundMode == ForegroundMode.AUDIO_OUTPUT_ERROR;
       statusView.setText(title);
       statusDetailView.setText(actionableDetail ? clean : "");
       statusDetailView.setVisibility(actionableDetail && !clean.isEmpty() ? View.VISIBLE : View.GONE);

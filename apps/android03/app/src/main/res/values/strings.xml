@@ -9,6 +9,7 @@
     <string name="status_unavailable">Connection unavailable</string>
     <string name="status_permission">Microphone permission required</string>
     <string name="status_microphone_error">Microphone unavailable</string>
+    <string name="status_audio_output_error">Speaker playback unavailable</string>
     <string name="status_review">Review transcript</string>
     <string name="status_finishing">Finishing</string>
 <string name="detail_connecting">Speech is not being sent yet.</string>
@@ -20,6 +21,7 @@
     <string name="detail_unavailable">The server cannot currently be reached. The app will keep retrying while this conversation is active.</string>
     <string name="detail_permission">Microphone access is unavailable. Typed messages still work.</string>
     <string name="detail_microphone_error">The selected microphone could not be opened. Stop and choose another microphone in Settings.</string>
+    <string name="detail_audio_output_error">The speaker stopped accepting audio. Check your speaker or headset, then retry. Your conversation remains available.</string>
     <string name="detail_review">Edit the recognized text if needed, then send it.</string>
     <string name="detail_finishing">Microphone capture has stopped. A final server reply can still complete.</string>
     <string name="start_conversation">Mic</string>

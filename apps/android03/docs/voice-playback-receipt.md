@@ -78,3 +78,37 @@ actual first audible sound, pause continuity, automatic interruption, and
 real headset/speaker routes on the Blackview before declaring complete
 hands-free voice. This source adjustment is not an installation or
 permission to send messages or perform SWAAG actions.
+
+
+## Speaker output failure and playback receipt — November 28, 2026
+
+A disconnected or failed Android audio output can cause `AudioTrack.write` to
+return a negative error or repeatedly return no progress. Previously those
+values were treated as zero, leaving the player looping and appearing to
+speak while no samples advanced. The Voice Agent and Android03 now detect
+all negative results and bound consecutive empty writes; transient backpressure
+is delayed briefly rather than retried at CPU speed. A concurrent intentional
+Stop or stream replacement is checked first and is not reported as a broken
+speaker.
+
+For a genuinely failed active stream, the player releases only its own
+AudioTrack, invalidates the current playback generation, rejects delayed
+callbacks, and never records a `playback_completed` receipt. The UI reports
+speaker output unavailable with a route-check/retry hint. An existing
+live assistant-audio stream may be muted by the voice transport's narrowly
+scoped `stop_audio` control, **not** SWAAG's worker-cancelling `cancel`.
+A user-requested replay does not emit any remote control on output failure
+and cannot erase a durable playback receipt awaiting confirmation for an
+earlier live assistant turn. The actual agent task and durable conversation
+remain available.
+
+A new, user-initiated or remote reply stream clears the UI failure latch
+before playback, permitting a recovered speaker to work normally; if the
+hardware remains absent the same safety check catches the next failure.
+This change does not claim to fix route hardware or confirm acoustic sound.
+No real Blackview or Bluetooth/headphone disconnect was exercised as part of
+these source-only tests; the physical acceptance gate remains required.
+
+`VoicePlaybackWriteHealthTest` covers dead/negative output codes, bounded
+zero writes, positive partial write recovery, intentional cancellation and
+the exact `stop_audio` versus no-remote-command authority boundary.

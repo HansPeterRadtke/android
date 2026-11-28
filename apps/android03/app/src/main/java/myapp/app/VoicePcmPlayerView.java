@@ -72,6 +72,8 @@ final class VoicePcmPlayerView extends LinearLayout {
   private volatile long serial;
   private Runnable remoteStopListener;
   private Runnable playbackCompletedListener;
+  interface PlaybackFailureListener { void onFailure(boolean interruptedLiveAssistantAudio); }
+  private PlaybackFailureListener playbackFailureListener;
   private boolean playbackCompletionSent;
   private boolean userSeeking;
 
@@ -141,6 +143,7 @@ final class VoicePcmPlayerView extends LinearLayout {
 
   void setRemoteStopListener(Runnable listener) { remoteStopListener = listener; }
   void setPlaybackCompletedListener(Runnable listener) { playbackCompletedListener = listener; }
+  void setPlaybackFailureListener(PlaybackFailureListener listener) { playbackFailureListener = listener; }
 
   boolean startStream(boolean autoPlay, boolean cancelable, boolean autoHideAfterFinish) {
     synchronized (lock) {
@@ -312,6 +315,10 @@ final class VoicePcmPlayerView extends LinearLayout {
     byte[] chunk = new byte[Math.max(960, sampleRate * SAMPLE_WIDTH / 20)];
     boolean naturalFinish = false;
     boolean audiblePlaybackComplete = false;
+    boolean playbackFailed = false;
+    boolean failureWasLive = false;
+    long failureSerial = -1L;
+    VoicePlaybackWriteHealth writeHealth = new VoicePlaybackWriteHealth();
     try {
       while (playing && serial == mine) {
         int got;
@@ -326,14 +333,34 @@ final class VoicePcmPlayerView extends LinearLayout {
           try {
             written = target.write(chunk, 0, got, AudioTrack.WRITE_BLOCKING);
           } catch (IllegalStateException failure) {
-            // Stop/pause may release the AudioTrack while a write is in flight.
-            // That is an expected cancellation race, not a player failure.
-            written = 0;
+            // A simultaneous explicit stop/replacement is checked by serial
+            // below. Otherwise a failed Android output write is an error,
+            // never silently the equivalent of zero audible samples.
+            written = AudioTrack.ERROR_INVALID_OPERATION;
           }
           synchronized (lock) {
             if (serial != mine || target != track || !playing) break;
+            try {
+              written = writeHealth.check(written, true);
+            } catch (IllegalStateException outputFailure) {
+              // Do not acknowledge playback on an unavailable speaker or
+              // cancel SWAAG's unrelated model work. Invalidate the stream
+              // and notify the UI only if this is still the active playback.
+              playbackFailed = true;
+              failureWasLive = remoteCancelable;
+              playing = false;
+              streamOpen = false;
+              remoteCancelable = false;
+              playbackCompletionSent = false;
+              autoStartPolicy.suppressPendingAutoStart();
+              serial++;
+              failureSerial = serial;
+              stopTrackLocked();
+              break;
+            }
             if (written > 0) positionBytes += written;
           }
+          if (written == 0) Thread.sleep(15L); // transient backpressure, no spin
         } else if (streamOpen) {
           Thread.sleep(15L);
         } else {
@@ -383,6 +410,16 @@ final class VoicePcmPlayerView extends LinearLayout {
           // A new stream, manual stop or cancel fences stale callbacks.
           if (serial == mine) audibleReceipt.run();
         });
+      }
+      if (playbackFailed) {
+        final long failedSerial = failureSerial;
+        final boolean affectedLiveStream = failureWasLive;
+        final PlaybackFailureListener listener = playbackFailureListener;
+        if (listener != null) {
+          handler.post(() -> {
+            if (serial == failedSerial) listener.onFailure(affectedLiveStream);
+          });
+        }
       }
       post(() -> { if (hide) setVisibility(GONE); updateUi(); });
     }
