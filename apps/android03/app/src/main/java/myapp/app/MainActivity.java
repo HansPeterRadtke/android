@@ -75,6 +75,9 @@ import okio.ByteString;
 
 public class MainActivity extends Activity {
   private static final String CONVERSATION_PREF_KEY = "conversation_id_v2";
+  // The server rejects an older socket while a newer one owns this
+  // conversation. Persist every generation before starting its handshake.
+  private static final String CONNECTION_GENERATION_PREF_KEY = "voice_connection_generation_v1";
   private static final String HISTORY_PREF_KEY = "history_text_v2";
   private static final String MIC_DEVICE_PREF_KEY = "microphone_device_id_v2";
   private static final String MIC_LABEL_PREF_KEY = "microphone_label_v2";
@@ -159,6 +162,7 @@ public class MainActivity extends Activity {
   private volatile WebSocket webSocket;
   private final AtomicBoolean wsConnecting = new AtomicBoolean(false);
   private final VoiceConnectionTracker connectionTracker = new VoiceConnectionTracker();
+  private boolean durableConnectionGenerationLoaded = false;
   private volatile long reconnectScheduledGeneration = -1L;
   private Runnable reconnectRunnable;
   private Runnable stopTimeoutRunnable;
@@ -245,6 +249,14 @@ public class MainActivity extends Activity {
     appConfig = VoiceAppConfig.from(this);
     mainHandler = new Handler(Looper.getMainLooper());
     historyPrefs = getSharedPreferences("voice_agent_history", MODE_PRIVATE);
+    try {
+      durableConnectionGenerationLoaded = connectionTracker.restoreGenerationFloor(
+          historyPrefs.getLong(CONNECTION_GENERATION_PREF_KEY, 0L));
+    } catch (RuntimeException unavailableOrCorruptState) {
+      // Never silently reset to an older generation if the private durable
+      // value cannot be read. Connection setup will fail shut in this case.
+      durableConnectionGenerationLoaded = false;
+    }
     selectedDeviceId = historyPrefs.getInt(MIC_DEVICE_PREF_KEY, AudioInputOption.DEFAULT_DEVICE_ID);
     autoTranscribe = historyPrefs.getBoolean(AUTO_TRANSCRIBE_PREF_KEY, true);
     autoSend = VoiceAutomationPolicy.effectiveAutoSend(autoTranscribe, historyPrefs.getBoolean(AUTO_SEND_PREF_KEY, true));
@@ -594,7 +606,28 @@ public class MainActivity extends Activity {
       updateTranscriptPanel();
       return;
     }
-    long generation = connectionTracker.beginConnect();
+    if (!durableConnectionGenerationLoaded) {
+      connectionWanted.set(false);
+      captureStartPending = false;
+      typedSendPending = false;
+      setForegroundMode(ForegroundMode.UNAVAILABLE, "Voice reconnection state is unavailable.");
+      appendDiagnostic("Voice connection generation unavailable; no network connection attempted.");
+      updateTranscriptPanel();
+      return;
+    }
+    long generation = connectionTracker.beginConnectDurably(next ->
+        historyPrefs.edit().putLong(CONNECTION_GENERATION_PREF_KEY, next).commit());
+    if (generation < 0L) {
+      // A failed disk write must never turn into a duplicate/older handshake.
+      // Leave any previously accepted socket and its durable draft unchanged.
+      connectionWanted.set(false);
+      captureStartPending = false;
+      typedSendPending = false;
+      setForegroundMode(ForegroundMode.UNAVAILABLE, "Voice reconnection state could not be saved.");
+      appendDiagnostic("Voice connection generation not saved; no network connection attempted.");
+      updateTranscriptPanel();
+      return;
+    }
     reconnectScheduledGeneration = -1L;
     wsConnecting.set(true);
     WebSocket previous = webSocket;

@@ -4,6 +4,55 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class VoiceConnectionTrackerTest {
+  @Test public void clockRollbackUsesDurableGenerationFromPreviousProcess() {
+    final long[] persisted = {0L};
+    VoiceConnectionTracker previous = new VoiceConnectionTracker(200_000L);
+    long first = previous.beginConnectDurably(next -> { persisted[0] = next; return true; });
+    long second = previous.beginConnectDurably(next -> { persisted[0] = next; return true; });
+    assertTrue(second > first);
+    VoiceConnectionTracker restartedWithEarlierClock = new VoiceConnectionTracker(100_000L);
+    restartedWithEarlierClock.restoreGenerationFloor(persisted[0]);
+    long latest = restartedWithEarlierClock.beginConnectDurably(next -> {
+      persisted[0] = next;
+      return true;
+    });
+    assertTrue("clock rollback must not reject the restarted client's new socket", latest > second);
+    assertEquals(latest, persisted[0]);
+  }
+
+  @Test public void failedPersistentWriteNeverClaimsNewSocketGeneration() {
+    VoiceConnectionTracker tracker = new VoiceConnectionTracker(30L);
+    long first = tracker.beginConnectDurably(next -> true);
+    assertTrue(tracker.onOpen(first, 1000));
+    assertEquals(-1L, tracker.beginConnectDurably(next -> false));
+    assertEquals(first, tracker.currentGeneration());
+    assertTrue("a failed write must not break the existing socket", tracker.isOpen());
+    assertEquals(-1L, tracker.beginConnectDurably(next -> {
+      throw new IllegalStateException("simulated persistent storage failure");
+    }));
+    assertTrue(tracker.isOpen());
+    assertTrue(tracker.beginConnectDurably(next -> true) > first);
+  }
+
+  @Test public void corruptStoredFloorCannotReduceCurrentGeneration() {
+    VoiceConnectionTracker tracker = new VoiceConnectionTracker(9000L);
+    tracker.restoreGenerationFloor(-123L);
+    tracker.restoreGenerationFloor(10L);
+    assertTrue(tracker.restoreGenerationFloor(99000L));
+    assertEquals(99001L, tracker.beginConnectDurably(next -> true));
+    assertFalse("restoring after the first connection must not change ownership",
+        tracker.restoreGenerationFloor(999999L));
+    assertEquals(99001L, tracker.currentGeneration());
+  }
+
+  @Test public void exhaustedGenerationIsRefusedBeforePersistOrOverflow() {
+    final int[] writeAttempts = {0};
+    VoiceConnectionTracker tracker = new VoiceConnectionTracker(Long.MAX_VALUE);
+    assertEquals(-1L, tracker.beginConnectDurably(next -> { writeAttempts[0]++; return true; }));
+    assertEquals(0, writeAttempts[0]);
+    assertEquals(Long.MAX_VALUE, tracker.currentGeneration());
+  }
+
   @Test public void newProcessDoesNotResetConnectionCounterToOne() {
     long before = System.currentTimeMillis();
     VoiceConnectionTracker tracker = new VoiceConnectionTracker();
