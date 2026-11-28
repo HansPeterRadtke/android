@@ -4,6 +4,28 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class VoiceConnectionTrackerTest {
+  @Test public void newProcessDoesNotResetConnectionCounterToOne() {
+    long before = System.currentTimeMillis();
+    VoiceConnectionTracker tracker = new VoiceConnectionTracker();
+    assertTrue("first connection must be based on a process-independent epoch",
+        tracker.beginConnect() >= before);
+  }
+
+  @Test public void newProcessCanSupersedeEarlierClockGeneration() {
+    VoiceConnectionTracker firstProcess = new VoiceConnectionTracker(100000L);
+    long previous = firstProcess.beginConnect();
+    previous = firstProcess.beginConnect();
+    VoiceConnectionTracker restartedProcess = new VoiceConnectionTracker(100100L);
+    long current = restartedProcess.beginConnect();
+    assertTrue("restarted client needs a higher generation to replace its own old socket",
+        current > previous);
+  }
+
+  @Test public void oldOrInvalidClockSeedIsClampedBeforeConnect() {
+    VoiceConnectionTracker tracker = new VoiceConnectionTracker(-8L);
+    assertEquals(1L, tracker.beginConnect());
+  }
+
   @Test public void staleGenerationCannotMutateCurrentConnection() {
     VoiceConnectionTracker tracker = new VoiceConnectionTracker();
     long oldGeneration = tracker.beginConnect();

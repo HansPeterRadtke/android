@@ -1,7 +1,18 @@
 package myapp.app;
 
 final class VoiceConnectionTracker {
-  private long generation = 0L;
+  private long generation;
+
+  VoiceConnectionTracker() {
+    // The conversation ID survives Activity/process restarts. A counter
+    // beginning at one does not: a stale socket from the previous process
+    // may still have a larger generation and reject the replacement.
+    this(System.currentTimeMillis());
+  }
+
+  VoiceConnectionTracker(long initialGeneration) {
+    generation = Math.max(0L, initialGeneration);
+  }
   private int reconnectAttempt = 0;
   private boolean open = false;
   private boolean activeAttempt = false;
