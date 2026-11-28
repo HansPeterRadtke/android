@@ -61,3 +61,32 @@ One thread records and uploads WAV chunks. A second thread polls and downloads r
 ## Pass condition
 
 The phone starts playing downloaded reply audio before the final microphone upload completes.
+
+## Microphone capture read failures and safe recovery — November 28
+
+Android `AudioRecord.read(..., READ_BLOCKING)` returns a negative error code
+when the capture device is dead, revoked or otherwise cannot supply PCM. The
+old loop returned that negative count from `readFully()`, but the caller
+incorrectly treated every nonpositive result as harmless silence and retried
+without a delay. A disconnected Bluetooth microphone could therefore leave
+continuous listening stuck in a tight CPU loop instead of showing an error.
+
+The current loop now distinguishes these cases. Negative Android return
+values stop that capture and enter the existing microphone-error state. A
+bounded sequence of truly empty zero-length reads uses a short delay and
+eventually reports a stalled microphone instead of spinning forever. A
+genuine positive PCM read resets the empty-read guard. Intentional Stop is
+not treated as a hardware failure; already-stopped recording cannot transmit
+a late partial frame.
+
+The selected input, Bluetooth permission, owner recordings, current draft,
+manual review, and authenticated network behavior do not change. This fix
+does not introduce a new microphone fallback, automatic voice instruction,
+or retransmission of a failed partial capture. Existing selection behavior
+when a previously preferred input is absent remains unchanged. The user can inspect and
+reselect the microphone through the existing settings after hardware
+recovery. `VoiceCaptureReadHealthTest` deterministically exercises dead
+device errors, other negative codes, persistent empty reads, positive-frame
+recovery and deliberate stop without touching a physical microphone.
+Actual device unplugging, Bluetooth route restoration and hands-free audio
+remain separate physical acceptance tests.

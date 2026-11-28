@@ -1081,6 +1081,7 @@ public class MainActivity extends Activity {
       short[] capture = new short[samplesPerChunk];
       while (running.get()) {
         int got = readFully(recorder, capture, samplesPerChunk);
+        if (!running.get()) break;
         if (got <= 0) continue;
         byte[] pcm = resampleToConfiguredPcm(capture, got, captureRate);
         currentInputDbfs = pcmDbfs(pcm, pcm.length);
@@ -2209,10 +2210,15 @@ public class MainActivity extends Activity {
 
   private int readFully(AudioRecord recorder, short[] target, int wanted) {
     int filled = 0;
+    VoiceCaptureReadHealth readHealth = new VoiceCaptureReadHealth();
     while (running.get() && filled < wanted) {
       int read = recorder.read(target, filled, wanted - filled, AudioRecord.READ_BLOCKING);
+      // Android may return ERROR_DEAD_OBJECT after a headset disconnect.
+      // Never send this negative count as silence or retry it in a tight loop.
+      read = readHealth.check(read, running.get());
+      if (!running.get()) break;
       if (read > 0) filled += read;
-      else if (read < 0) return read;
+      else android.os.SystemClock.sleep(15L); // bounded, non-spinning transient zero
     }
     return filled;
   }
