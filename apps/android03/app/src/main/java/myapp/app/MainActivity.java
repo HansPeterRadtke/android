@@ -1028,6 +1028,15 @@ public class MainActivity extends Activity {
         }
       } else if ("worker".equals(type)) {
         handleWorkerEvent(obj);
+      } else if ("voice".equals(type)) {
+        // This is the paired server's CONFIGURATION receipt, not acoustic
+        // evidence that a specific voice was heard. Keep it nonfatal and
+        // never treat a requested voice ID as model authority.
+        if ("selection".equals(obj.optString("event", ""))
+            && obj.opt("supported") instanceof Boolean) {
+          onVoiceClientVoiceStatus(obj.optBoolean("supported", false),
+              obj.optString("configured_voice_id", ""));
+        }
       } else if ("error".equals(type)) {
         String stage = obj.optString("stage", "");
         String message = obj.optString("message", "");
@@ -1064,6 +1073,7 @@ public class MainActivity extends Activity {
   protected void customizeVoiceClientScreen(LinearLayout root) {}
   protected void customizeVoiceClientState(JSONObject message) throws Exception {}
   protected void onVoiceClientStatus(String state) {}
+  protected void onVoiceClientVoiceStatus(boolean supported, String configuredVoiceId) {}
   protected boolean isVoiceClientSessionActive() { return running.get(); }
   protected final void showVoiceClientPairingStatus(String title, String explanation) {
     runOnUiThread(() -> setPrimaryStatus(title, explanation));

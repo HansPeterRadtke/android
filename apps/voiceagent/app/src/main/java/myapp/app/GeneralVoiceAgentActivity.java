@@ -210,6 +210,8 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
   private ImageView avatar;
   private LinearLayout skinRow;
   private String currentState = "READY";
+  private String serverVoiceSelectionStatus = "Server voice not yet acknowledged.";
+  private TextView serverVoiceSelectionView;
 
   private SharedPreferences preferences() {
     return getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -238,8 +240,21 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
   }
 
   @Override protected void customizeVoiceClientState(JSONObject state) throws Exception {
-    String voice = voiceId();
-    if (!voice.isEmpty()) state.put("voice_id", voice);
+    // Even the empty default is an explicit negotiation: the phone cannot
+    // infer from an arbitrary name that a synthesis model is available.
+    state.put("voice_id", voiceId());
+  }
+
+  @Override protected void onVoiceClientVoiceStatus(boolean supported, String configuredVoiceId) {
+    String description = GeneralVoiceSelectionReceipt.description(supported, configuredVoiceId);
+    runOnUiThread(() -> {
+      if (isFinishing() || isDestroyed()) return;
+      boolean changed = !description.equals(serverVoiceSelectionStatus);
+      serverVoiceSelectionStatus = description;
+      if (serverVoiceSelectionView != null) serverVoiceSelectionView.setText(description);
+      if (!supported && changed && pairingForeground)
+        Toast.makeText(this, description, Toast.LENGTH_LONG).show();
+    });
   }
 
   @Override protected void customizeVoiceClientScreen(LinearLayout root) {
@@ -435,6 +450,12 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
     note.setTextColor(0xff606673);
     note.setTextSize(13);
     content.addView(note);
+    serverVoiceSelectionView = new TextView(this);
+    serverVoiceSelectionView.setText(serverVoiceSelectionStatus);
+    serverVoiceSelectionView.setTextSize(13);
+    serverVoiceSelectionView.setTextColor(0xff344961);
+    serverVoiceSelectionView.setPadding(0, dp(8), 0, dp(4));
+    content.addView(serverVoiceSelectionView);
 
     EditText server=edit(endpoint(),"wss://your-server/ws");
     server.setInputType(android.text.InputType.TYPE_CLASS_TEXT
@@ -488,6 +509,7 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
         dialog.dismiss();
         recreate(); // Rebuild visuals and securely reconnect with updated preferences.
       }));
+    dialog.setOnDismissListener(ignored -> serverVoiceSelectionView = null);
     dialog.show();
   }
 
