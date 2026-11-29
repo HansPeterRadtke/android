@@ -131,6 +131,7 @@
     <string name="load_answer">Load last answer audio</string>
     <string name="play">Play</string>
     <string name="pause">Pause</string>
+    <string name="playback_stop_local_only">Playback stopped on this phone; remote stop is not confirmed.</string>
     <string name="stop_audio">Stop</string>
     <string name="jump_back">−5 s</string>
     <string name="jump_forward">+5 s</string>

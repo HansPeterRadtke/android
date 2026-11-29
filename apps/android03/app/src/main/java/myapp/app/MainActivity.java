@@ -131,6 +131,9 @@ public class MainActivity extends Activity {
   private VoicePcmPlayerView userPlayer;
   private VoicePcmPlayerView assistantPlayer;
   private volatile VoicePcmPlayerView activePcmPlayer;
+  private final Object playbackStateLock = new Object();
+  private VoicePlaybackTarget activePlaybackTarget;
+  private volatile long playbackStopHelloGeneration = -1L;
   // These are taken only from the authenticated server's audio start event.
   // Never treat network EOF or AudioTrack.write as a playback receipt.
   // Network callbacks and AudioTrack's UI-thread completion callback are
@@ -397,29 +400,17 @@ public class MainActivity extends Activity {
     userPlayer.setId(R.id.voice_user_player);
     assistantPlayer = new VoicePcmPlayerView(this, appConfig.sampleRate, appConfig.playerMaxBytes, getString(R.string.assistant_audio));
     assistantPlayer.setId(R.id.voice_assistant_player);
-    assistantPlayer.setRemoteStopListener(() -> {
-      forgetCurrentPlaybackReceipt();
-      activePcmPlayer = null;
-      sendControl("cancel", "user_stopped_playback", -1, 0.0, 0.0);
-      showListeningState();
-    });
+    assistantPlayer.setRemoteStopListener(target -> onPlaybackStopped(target));
+    userPlayer.setRemoteStopListener(target -> onPlaybackStopped(target));
     assistantPlayer.setPlaybackCompletedListener(this::ackAssistantPlayback);
-    assistantPlayer.setPlaybackFailureListener(liveAssistant -> {
-      // A broken speaker must not be reported as completed playback. Muting
-      // this audio stream is not an instruction to cancel SWAAG's model work.
-      if (activePcmPlayer == assistantPlayer) activePcmPlayer = null;
+    assistantPlayer.setPlaybackFailureListener((liveAssistant, target) -> {
+      // Output failure is a playback-only stop, not an agent/capture cancel.
+      if (target != null && !stopPlaybackTarget(target, "speaker_output_failed", false)) return;
       audioOutputFailed = true;
-      String control = VoicePlaybackWriteHealth.remoteControlForHardwareFailure(liveAssistant);
-      if (!control.isEmpty()) {
-        // A failed manual REPLAY must not erase a durable playback receipt
-        // still awaiting acknowledgment for an earlier live assistant turn.
-        forgetCurrentPlaybackReceipt();
-        sendControl(control, "speaker_output_failed", -1, 0.0, 0.0);
-      }
       setForegroundMode(ForegroundMode.AUDIO_OUTPUT_ERROR, null);
     });
-    userPlayer.setPlaybackFailureListener(ignoredLive -> {
-      if (activePcmPlayer == userPlayer) activePcmPlayer = null;
+    userPlayer.setPlaybackFailureListener((ignoredLive, target) -> {
+      if (target != null && !stopPlaybackTarget(target, "speaker_output_failed", false)) return;
       audioOutputFailed = true;
       setForegroundMode(ForegroundMode.AUDIO_OUTPUT_ERROR, null);
     });
@@ -820,7 +811,7 @@ public class MainActivity extends Activity {
 
     @Override public void onMessage(WebSocket socket, ByteString bytes) {
       if (!current(socket)) return;
-      handleWsAudio(bytes.toByteArray());
+      handleWsAudio(bytes.toByteArray(), generation);
     }
 
     @Override public void onClosing(WebSocket socket, int code, String reason) {
@@ -894,6 +885,10 @@ public class MainActivity extends Activity {
         return;
       }
       if ("hello".equals(type)) {
+        playbackStopHelloGeneration =
+            obj.optLong("connection_generation", -1L) == listenerGeneration
+            && VoicePlaybackTarget.supportsStopProtocol(obj.opt("playback_stop_protocol"))
+            ? listenerGeneration : -1L;
         manualUploadReadyGeneration = -1L;
         manualUploadHelloGeneration =
             obj.optLong("connection_generation", -1L) == listenerGeneration
@@ -942,6 +937,10 @@ public class MainActivity extends Activity {
         }
         manualUploadReadyGeneration = listenerGeneration;
         if (manualTranscribePending) transcribeManualRecording();
+      } else if ("playback_stop_ack".equals(type)) {
+        // Correlated stop receipts never cancel whatever is playing now.
+        if (!"stopped".equals(obj.optString("status")))
+          appendDiagnostic("Remote playback stop was not confirmed: " + obj.optString("status"));
       } else if ("playback_ack".equals(type)) {
         if (playbackReceiptAwaitingServerAck
             && VoicePlaybackReceiptPolicy.matches(
@@ -1068,16 +1067,23 @@ public class MainActivity extends Activity {
           updateReplayRow();
         }
       } else if ("audio".equals(type)) {
-        if ("start".equals(event)) beginStreamingPlayback(obj);
-        else if ("end".equals(event)) markPlaybackRemoteEnded(obj.optInt("generation", -1));
+        if ("start".equals(event)) beginStreamingPlayback(obj, listenerGeneration);
+        else if ("end".equals(event)) markPlaybackRemoteEnded(obj, listenerGeneration);
         else if ("cancel".equals(event)) {
-          stopPlaybackLocal("server_cancel", false);
+          synchronized (playbackStateLock) {
+            if (activePlaybackTarget != null) {
+              String stream = obj.optString("stream_id", "");
+              if (activePlaybackTarget.connectionGeneration != listenerGeneration
+                  || (!stream.isEmpty() && !stream.equals(activePlaybackTarget.streamId))) return;
+            }
+            stopPlaybackLocal("server_cancel");
+          }
           conversationTextModel.clearLiveAssistant();
           renderConversationText();
         }
       } else if ("replay".equals(type)) {
-        if ("start".equals(event)) beginStreamingPlayback(obj);
-        else if ("end".equals(event)) markPlaybackRemoteEnded(obj.optInt("generation", -1));
+        if ("start".equals(event)) beginStreamingPlayback(obj, listenerGeneration);
+        else if ("end".equals(event)) markPlaybackRemoteEnded(obj, listenerGeneration);
       } else if ("vocabulary".equals(type)) {
         JSONArray terms = obj.optJSONArray("terms");
         if (terms != null) {
@@ -1170,6 +1176,7 @@ public class MainActivity extends Activity {
       // from stale binary frames after a cancelled manual recording.
       state.put("auto_transcribe", autoTranscribe);
       state.put("draft_claimed", userClaimedDraft);
+      state.put("playback_stop_protocol", VoicePlaybackTarget.STOP_PROTOCOL);
       customizeVoiceClientState(state);
       socket.send(state.toString());
     } catch (Exception failure) {
@@ -2441,69 +2448,147 @@ public class MainActivity extends Activity {
     });
   }
 
-  private void beginStreamingPlayback(JSONObject obj) {
-    // A new explicit stream is a safe opportunity to retry a recovered
-    // speaker; a hardware failure remains visibly latched until then.
+  private void beginStreamingPlayback(JSONObject obj, long listenerGeneration) {
+    if (!connectionTracker.owns(listenerGeneration)) return;
     audioOutputFailed = false;
     String type = obj.optString("type", "audio");
     String kind = obj.optString("kind", "assistant");
     boolean user = "replay".equals(type) && "user".equals(kind);
     VoicePcmPlayerView player = user ? userPlayer : assistantPlayer;
-    activePcmPlayer = player;
     boolean liveAssistant = !user && "audio".equals(type);
-    if (liveAssistant) {
-      // A new stream supersedes an older incomplete receipt. The server
-      // identifies exactly which audio generation it can acknowledge.
-      liveAudioTurnId = obj.optString("turn_id", "");
-      liveAudioStreamId = obj.optString("stream_id", "");
-      liveAudioGeneration = obj.optInt("generation", -1);
-      playbackReceiptAwaitingServerAck = false;
+    VoicePlaybackTarget target = new VoicePlaybackTarget(obj.optString("turn_id", ""),
+        obj.optString("stream_id", ""), obj.optInt("generation", -1),
+        listenerGeneration, liveAssistant);
+    synchronized (playbackStateLock) {
+      if (!connectionTracker.owns(listenerGeneration)) return;
+      activePcmPlayer = player;
+      activePlaybackTarget = target;
+      if (liveAssistant) {
+        liveAudioTurnId = target.turnId;
+        liveAudioStreamId = target.streamId;
+        liveAudioGeneration = target.generation;
+        playbackReceiptAwaitingServerAck = false;
+      }
+      player.startStream(true, liveAssistant, liveAssistant, target);
     }
-    player.startStream(true, liveAssistant, liveAssistant);
     if (liveAssistant) setForegroundMode(ForegroundMode.BUFFERING, null);
     else setPrimaryStatus(getString(R.string.loading_replay), "");
   }
 
-  private void handleWsAudio(byte[] pcm) {
-    VoicePcmPlayerView player = activePcmPlayer;
-    if (player == null || pcm == null || pcm.length == 0) return;
-    if (!player.append(pcm)) {
-      droppedPlaybackChunks += 1L;
-      appendDiagnostic("Audio player safety buffer is full; additional audio was rejected.");
-      if (player == assistantPlayer) sendControl("cancel", "player_buffer_limit", -1, 0.0, 0.0);
-    } else if (player == assistantPlayer) {
-      setForegroundMode(ForegroundMode.SPEAKING, null);
+  private void handleWsAudio(byte[] pcm, long listenerGeneration) {
+    VoicePlaybackTarget failed = null;
+    synchronized (playbackStateLock) {
+      VoicePcmPlayerView player = activePcmPlayer;
+      VoicePlaybackTarget target = activePlaybackTarget;
+      if (player == null || target == null || pcm == null || pcm.length == 0
+          || target.connectionGeneration != listenerGeneration
+          || !connectionTracker.owns(listenerGeneration)) return;
+      if (!player.append(pcm)) {
+        droppedPlaybackChunks += 1L;
+        appendDiagnostic("Audio player safety buffer is full; additional audio was rejected.");
+        failed = target;
+      } else if (target.liveAssistant) {
+        setForegroundMode(ForegroundMode.SPEAKING, null);
+      }
     }
+    if (failed != null) stopPlaybackTarget(failed, "player_buffer_limit", true);
   }
 
-  private void markPlaybackRemoteEnded(int generation) {
-    VoicePcmPlayerView player = activePcmPlayer;
-    if (player == assistantPlayer && !liveAudioTurnId.isEmpty()
-        && liveAudioGeneration != generation) {
-      appendDiagnostic("Ignored old assistant audio end from another generation.");
-      return;
+  private void markPlaybackRemoteEnded(JSONObject obj, long listenerGeneration) {
+    boolean live;
+    synchronized (playbackStateLock) {
+      VoicePlaybackTarget target = activePlaybackTarget;
+      if (target == null || !target.matchesEnd(obj.optString("stream_id", ""),
+          obj.optInt("generation", -1), listenerGeneration,
+          playbackStopHelloGeneration == listenerGeneration)) {
+        appendDiagnostic("Ignored old audio end from another stream.");
+        return;
+      }
+      VoicePcmPlayerView player = activePcmPlayer;
+      if (player != null) player.endStream();
+      activePcmPlayer = null;
+      // Keep the target: Android may still be audibly playing after EOF.
+      live = target.liveAssistant;
     }
-    if (player != null) player.endStream();
-    activePcmPlayer = null;
-    // The network is done, but AudioTrack may still be audibly playing.
-    // The playback-head callback, not this network EOF, completes the reply.
-    if (player != assistantPlayer || liveAudioTurnId.isEmpty()) showListeningState();
+    if (!live) showListeningState();
   }
 
   private void forgetCurrentPlaybackReceipt() {
-    liveAudioTurnId = "";
-    liveAudioStreamId = "";
-    liveAudioGeneration = -1;
-    playbackReceiptAwaitingServerAck = false;
+    synchronized (playbackStateLock) {
+      liveAudioTurnId = "";
+      liveAudioStreamId = "";
+      liveAudioGeneration = -1;
+      playbackReceiptAwaitingServerAck = false;
+    }
   }
 
-  private void ackAssistantPlayback() {
-    // Called only once the OS playback head has covered all PCM frames.
-    if (liveAudioTurnId.isEmpty() || liveAudioStreamId.isEmpty()
-        || liveAudioGeneration < 0) return;
-    playbackReceiptAwaitingServerAck = true;
+  private void ackAssistantPlayback(VoicePlaybackTarget target) {
+    // The player's actual completion callback carries the immutable identity.
+    synchronized (playbackStateLock) {
+      if (target == null || !target.matchesReceipt(
+          liveAudioTurnId, liveAudioStreamId, liveAudioGeneration)) return;
+      playbackReceiptAwaitingServerAck = true;
+    }
     showListeningState();
     sendPendingPlaybackReceipt();
+  }
+
+  private void onPlaybackStopped(VoicePlaybackTarget target) {
+    if (stopPlaybackTarget(target, "user_stopped_playback", false)
+        && (foregroundMode == ForegroundMode.SPEAKING
+            || foregroundMode == ForegroundMode.BUFFERING)) showListeningState();
+  }
+
+  private boolean stopPlaybackTarget(VoicePlaybackTarget target, String reason, boolean stopPlayer) {
+    synchronized (playbackStateLock) {
+      // A callback that captured an older stream cannot clear a new player's
+      // active state or its playback receipt.
+      if (target == null || activePlaybackTarget != target) return false;
+      VoicePcmPlayerView player = activePcmPlayer;
+      activePlaybackTarget = null;
+      activePcmPlayer = null;
+      if (stopPlayer && player != null) player.cancelStream();
+      if (target.matchesReceipt(liveAudioTurnId, liveAudioStreamId, liveAudioGeneration))
+        forgetCurrentPlaybackReceipt();
+    }
+    sendBoundPlaybackStop(target, reason);
+    return true;
+  }
+
+  private void sendBoundPlaybackStop(VoicePlaybackTarget target, String reason) {
+    WebSocket socket = webSocket;
+    if (socket == null || !connectionTracker.isOpen()
+        || !target.maySendStop(connectionTracker.currentGeneration(), playbackStopHelloGeneration)) {
+      // An old receiver may ignore stream identity. Never fall back to its
+      // generic cancel (which also cancels agent work and recording).
+      appendDiagnostic("Playback stopped locally; stream-specific remote stop unavailable.");
+      notifyLocalOnlyPlaybackStop(reason);
+      return;
+    }
+    try {
+      JSONObject message = new JSONObject();
+      message.put("type", "stop_audio");
+      message.put("playback_stop_protocol", VoicePlaybackTarget.STOP_PROTOCOL);
+      message.put("turn_id", target.turnId);
+      message.put("stream_id", target.streamId);
+      message.put("generation", target.generation);
+      message.put("connection_generation", target.connectionGeneration);
+      message.put("reason", reason);
+      if (socket != webSocket || !connectionTracker.owns(target.connectionGeneration)
+          || !socket.send(message.toString())) {
+        appendDiagnostic("Playback stopped locally; remote stop not sent.");
+        notifyLocalOnlyPlaybackStop(reason);
+      }
+    } catch (Exception failure) {
+      appendDiagnostic("Playback stopped locally; remote stop not sent.");
+      notifyLocalOnlyPlaybackStop(reason);
+    }
+  }
+
+  private void notifyLocalOnlyPlaybackStop(String reason) {
+    if ("user_stopped_playback".equals(reason))
+      runOnUiThread(() -> android.widget.Toast.makeText(this,
+          R.string.playback_stop_local_only, android.widget.Toast.LENGTH_SHORT).show());
   }
 
   private void sendPendingPlaybackReceipt() {
@@ -2532,12 +2617,14 @@ public class MainActivity extends Activity {
     }
   }
 
-  private void stopPlaybackLocal(String reason, boolean notifyServer) {
-    forgetCurrentPlaybackReceipt();
-    if (assistantPlayer != null) assistantPlayer.cancelStream();
-    if (userPlayer != null && activePcmPlayer == userPlayer) userPlayer.cancelStream();
-    activePcmPlayer = null;
-    if (notifyServer) sendControl("cancel", reason, -1, 0.0, 0.0);
+  private void stopPlaybackLocal(String reason) {
+    synchronized (playbackStateLock) {
+      forgetCurrentPlaybackReceipt();
+      if (assistantPlayer != null) assistantPlayer.cancelStream();
+      if (userPlayer != null && activePcmPlayer == userPlayer) userPlayer.cancelStream();
+      activePcmPlayer = null;
+      activePlaybackTarget = null;
+    }
   }
 
   private byte[] resampleToConfiguredPcm(short[] input, int count, int inputRate) {
@@ -3068,7 +3155,7 @@ public class MainActivity extends Activity {
   @Override protected void onDestroy() {
     running.set(false);
     if (mainHandler != null) mainHandler.removeCallbacksAndMessages(null);
-    stopPlaybackLocal("activity_destroyed", false);
+    stopPlaybackLocal("activity_destroyed");
     closeCurrentSocket("activity_destroyed", true);
     if (connectivityManager != null && networkCallback != null) {
       try { connectivityManager.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}

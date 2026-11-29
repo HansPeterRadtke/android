@@ -70,9 +70,13 @@ final class VoicePcmPlayerView extends LinearLayout {
   private VoiceStreamingPlaybackPolicy autoStartPolicy = new VoiceStreamingPlaybackPolicy(false);
   private volatile int positionBytes;
   private volatile long serial;
-  private Runnable remoteStopListener;
-  private Runnable playbackCompletedListener;
-  interface PlaybackFailureListener { void onFailure(boolean interruptedLiveAssistantAudio); }
+  private VoicePlaybackTarget remoteTarget;
+  interface PlaybackTargetListener { void onTarget(VoicePlaybackTarget target); }
+  private PlaybackTargetListener remoteStopListener;
+  private PlaybackTargetListener playbackCompletedListener;
+  interface PlaybackFailureListener {
+    void onFailure(boolean interruptedLiveAssistantAudio, VoicePlaybackTarget target);
+  }
   private PlaybackFailureListener playbackFailureListener;
   private boolean playbackCompletionSent;
   private boolean userSeeking;
@@ -141,25 +145,35 @@ final class VoicePcmPlayerView extends LinearLayout {
     handler.post(ticker);
   }
 
-  void setRemoteStopListener(Runnable listener) { remoteStopListener = listener; }
-  void setPlaybackCompletedListener(Runnable listener) { playbackCompletedListener = listener; }
+  void setRemoteStopListener(PlaybackTargetListener listener) { remoteStopListener = listener; }
+  void setPlaybackCompletedListener(PlaybackTargetListener listener) { playbackCompletedListener = listener; }
   void setPlaybackFailureListener(PlaybackFailureListener listener) { playbackFailureListener = listener; }
 
   boolean startStream(boolean autoPlay, boolean cancelable, boolean autoHideAfterFinish) {
+    return startStream(autoPlay, cancelable, autoHideAfterFinish, null);
+  }
+
+  boolean startStream(boolean autoPlay, boolean cancelable, boolean autoHideAfterFinish,
+      VoicePlaybackTarget target) {
+    final long startedSerial;
     synchronized (lock) {
       serial++;
+      startedSerial = serial;
       stopTrackLocked();
       buffer.replace(null);
       positionBytes = 0;
       streamOpen = true;
       remoteCancelable = cancelable;
+      remoteTarget = target;
       playbackCompletionSent = false;
       autoHideAfterNaturalFinish = autoHideAfterFinish;
       autoStartPolicy = new VoiceStreamingPlaybackPolicy(autoPlay);
       playing = false;
     }
-    setVisibility(VISIBLE);
-    updateUi();
+    Runnable show = () -> {
+      if (serial == startedSerial) { setVisibility(VISIBLE); updateUi(); }
+    };
+    if (Looper.myLooper() == Looper.getMainLooper()) show.run(); else post(show);
     return true;
   }
 
@@ -198,17 +212,22 @@ final class VoicePcmPlayerView extends LinearLayout {
 
   void cancelStream() {
     boolean hide;
+    final long stoppedSerial;
     synchronized (lock) {
       hide = autoHideAfterNaturalFinish;
       streamOpen = false;
       playing = false;
       remoteCancelable = false;
+      remoteTarget = null;
       playbackCompletionSent = false;
       autoStartPolicy = new VoiceStreamingPlaybackPolicy(false);
       serial++;
+      stoppedSerial = serial;
       stopTrackLocked();
     }
-    post(() -> { if (hide) setVisibility(GONE); updateUi(); });
+    post(() -> {
+      if (serial == stoppedSerial) { if (hide) setVisibility(GONE); updateUi(); }
+    });
   }
 
   void setStaticPcm(byte[] pcm) {
@@ -217,6 +236,7 @@ final class VoicePcmPlayerView extends LinearLayout {
       playing = false;
       streamOpen = false;
       remoteCancelable = false;
+      remoteTarget = null;
       playbackCompletionSent = false;
       autoHideAfterNaturalFinish = false;
       autoStartPolicy = new VoiceStreamingPlaybackPolicy(false);
@@ -273,10 +293,15 @@ final class VoicePcmPlayerView extends LinearLayout {
   }
 
   private void stopFromUser() {
-    boolean notify;
+    VoicePlaybackTarget stoppedTarget;
     boolean hide;
+    final long stoppedSerial;
     synchronized (lock) {
-      notify = remoteCancelable && streamOpen;
+      // A live reply can still be audible after the network end marker.
+      // Capture its identity before a different stream replaces the player.
+      stoppedTarget = (streamOpen || (remoteCancelable && !playbackCompletionSent))
+          ? remoteTarget : null;
+      remoteTarget = null;
       hide = autoHideAfterNaturalFinish;
       streamOpen = false;
       playing = false;
@@ -284,11 +309,13 @@ final class VoicePcmPlayerView extends LinearLayout {
       playbackCompletionSent = false;
       autoStartPolicy = new VoiceStreamingPlaybackPolicy(false);
       serial++;
+      stoppedSerial = serial;
       positionBytes = 0;
       stopTrackLocked();
     }
-    if (hide) setVisibility(GONE);
-    if (notify && remoteStopListener != null) remoteStopListener.run();
+    if (hide && serial == stoppedSerial) setVisibility(GONE);
+    if (stoppedTarget != null && remoteStopListener != null)
+      remoteStopListener.onTarget(stoppedTarget);
     updateUi();
   }
 
@@ -317,6 +344,7 @@ final class VoicePcmPlayerView extends LinearLayout {
     boolean audiblePlaybackComplete = false;
     boolean playbackFailed = false;
     boolean failureWasLive = false;
+    VoicePlaybackTarget failedTarget = null;
     long failureSerial = -1L;
     VoicePlaybackWriteHealth writeHealth = new VoicePlaybackWriteHealth();
     try {
@@ -348,6 +376,8 @@ final class VoicePcmPlayerView extends LinearLayout {
               // and notify the UI only if this is still the active playback.
               playbackFailed = true;
               failureWasLive = remoteCancelable;
+              failedTarget = remoteTarget;
+              remoteTarget = null;
               playing = false;
               streamOpen = false;
               remoteCancelable = false;
@@ -395,33 +425,37 @@ final class VoicePcmPlayerView extends LinearLayout {
       Thread.currentThread().interrupt();
     } finally {
       final boolean hide = naturalFinish && autoHideAfterNaturalFinish;
-      Runnable onComplete = null;
+      PlaybackTargetListener onComplete = null;
+      VoicePlaybackTarget completedTarget = null;
       if (audiblePlaybackComplete) {
         synchronized (lock) {
           if (serial == mine && !playbackCompletionSent && remoteCancelable) {
             playbackCompletionSent = true;
             onComplete = playbackCompletedListener;
+            completedTarget = remoteTarget;
           }
         }
       }
-      final Runnable audibleReceipt = onComplete;
-      if (audibleReceipt != null) {
+      final PlaybackTargetListener audibleReceipt = onComplete;
+      final VoicePlaybackTarget receiptTarget = completedTarget;
+      if (audibleReceipt != null && receiptTarget != null) {
         handler.post(() -> {
           // A new stream, manual stop or cancel fences stale callbacks.
-          if (serial == mine) audibleReceipt.run();
+          if (serial == mine) audibleReceipt.onTarget(receiptTarget);
         });
       }
       if (playbackFailed) {
         final long failedSerial = failureSerial;
         final boolean affectedLiveStream = failureWasLive;
+        final VoicePlaybackTarget affectedTarget = failedTarget;
         final PlaybackFailureListener listener = playbackFailureListener;
         if (listener != null) {
           handler.post(() -> {
-            if (serial == failedSerial) listener.onFailure(affectedLiveStream);
+            if (serial == failedSerial) listener.onFailure(affectedLiveStream, affectedTarget);
           });
         }
       }
-      post(() -> { if (hide) setVisibility(GONE); updateUi(); });
+      post(() -> { if (hide && serial == mine) setVisibility(GONE); updateUi(); });
     }
   }
 
