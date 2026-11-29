@@ -59,6 +59,12 @@
     <string name="diagnostics_never">never</string>
     <string name="health_ok">Health check passed.</string>
     <string name="health_failed">Health check failed.</string>
+    <string name="health_live_not_ready">Server reachable, but full voice service is not ready.</string>
+    <string name="health_manual_only">Server reachable. Manual-review dependencies report ready; automatic turn detection is unavailable.</string>
+    <string name="health_strip_checking">Checking current voice service status…</string>
+    <string name="health_strip_storage_unavailable">Server storage unavailable • keep your draft or recording</string>
+    <string name="health_strip_full_service_unavailable">Full voice service unavailable • manual readiness unknown</string>
+    <string name="health_strip_manual_review">Automatic turn detection unavailable • manual services report ready</string>
     <string name="health_http">Health endpoint returned HTTP %1$d.</string>
     <string name="health_invalid">Health endpoint returned an invalid response.</string>
     <string name="diagnostics_with_result">%1$s
@@ -118,10 +124,10 @@
     <string name="save_vocabulary">Save vocabulary</string>
     <string name="vocabulary_saved">Vocabulary saved to the local speech service.</string>
 <string name="health_strip_connecting">Connecting to the local voice service…</string>
-    <string name="health_strip_text_only">Voice unavailable • typed messages remain available</string>
+    <string name="health_strip_text_only">Voice connection unavailable • text can still be edited</string>
     <string name="health_strip_microphone_blocked">Microphone permission required • typed messages remain available</string>
-    <string name="health_strip_server_unavailable">Voice service unavailable • typed messages remain available</string>
-    <string name="health_strip_stt_unavailable">Speech transcription unavailable • typed messages remain available</string>
+    <string name="health_strip_server_unavailable">Voice service unavailable • text can still be edited</string>
+    <string name="health_strip_stt_unavailable">Speech recognition or verification unavailable • type instead</string>
     <string name="health_strip_agent_unavailable">Agent unavailable • your current message is kept</string>
     <string name="health_strip_tts_unavailable">Voice playback unavailable • text replies remain available</string>
     <string name="health_strip_mic">%1$s • Mic %2$.0f dBFS</string>

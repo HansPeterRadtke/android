@@ -20,6 +20,9 @@ final class VoiceConnectionTracker {
   private boolean open = false;
   private boolean activeAttempt = false;
   private boolean mediaConfirmed = false;
+  private boolean helloReady = false;
+  private VoiceServiceHealth health = VoiceServiceHealth.unknown();
+  private long healthAtMs = -1L;
   private long openedAtMs = 0L;
   private long lastHeartbeatMs = 0L;
   private long lastMediaAckMs = 0L;
@@ -48,6 +51,9 @@ final class VoiceConnectionTracker {
     open = false;
     activeAttempt = true;
     mediaConfirmed = false;
+    helloReady = false;
+    health = VoiceServiceHealth.unknown();
+    healthAtMs = -1L;
     openedAtMs = 0L;
     lastHeartbeatMs = 0L;
     return generation;
@@ -64,12 +70,70 @@ final class VoiceConnectionTracker {
   }
 
   synchronized boolean onOpen(long candidateGeneration, long nowMs) {
-    if (!owns(candidateGeneration)) return false;
+    if (!owns(candidateGeneration) || !activeAttempt || open) return false;
     open = true;
     mediaConfirmed = false;
     openedAtMs = nowMs;
     lastHeartbeatMs = nowMs;
     return true;
+  }
+
+  synchronized boolean isActiveAttempt(long candidateGeneration) {
+    return owns(candidateGeneration) && activeAttempt;
+  }
+
+  synchronized boolean isOpenGeneration(long candidateGeneration) {
+    return owns(candidateGeneration) && open && activeAttempt;
+  }
+
+  static boolean matchesGeneration(Object value, long expected) {
+    return (value instanceof Integer || value instanceof Long)
+        && ((Number)value).longValue()==expected;
+  }
+
+  synchronized boolean acceptHello(long candidateGeneration, Object reportedGeneration,
+      Object reportedConversation, String expectedConversation, long observedAtMs,
+      VoiceServiceHealth observed) {
+    if (!isOpenGeneration(candidateGeneration) || helloReady
+        || !matchesGeneration(reportedGeneration,candidateGeneration)
+        || !(reportedConversation instanceof String)
+        || expectedConversation==null || expectedConversation.isEmpty()
+        || !expectedConversation.equals(reportedConversation)) return false;
+    helloReady = true;
+    healthAtMs = observedAtMs;
+    health = observed==null ? VoiceServiceHealth.unknown() : observed;
+    return true;
+  }
+
+  synchronized boolean hasHello(long candidateGeneration) {
+    return isOpenGeneration(candidateGeneration) && helloReady;
+  }
+
+  synchronized boolean hasHello() {
+    return hasHello(generation);
+  }
+
+  synchronized boolean acceptHealthHeartbeat(long candidateGeneration, long nowMs,
+      long observedAtMs, VoiceServiceHealth observed) {
+    if (!hasHello(candidateGeneration) || !onHeartbeat(candidateGeneration,nowMs)) return false;
+    // A missing/malformed snapshot is not permission to preserve old readiness.
+    healthAtMs = observedAtMs;
+    health = observed==null ? VoiceServiceHealth.unknown() : observed;
+    return true;
+  }
+
+  synchronized void markDependencyFailure(long candidateGeneration, String stage) {
+    if (hasHello(candidateGeneration)) health = health.withFailure(stage);
+  }
+
+  synchronized VoiceServiceHealth currentHealth(long nowMs, long staleMs) {
+    return hasHello() && healthAtMs >= 0L && nowMs >= healthAtMs
+        && staleMs > 0L && nowMs-healthAtMs <= staleMs
+        ? health : VoiceServiceHealth.unknown();
+  }
+
+  synchronized boolean shouldCloseAfterBackground(long backgroundGeneration, boolean connectionWanted) {
+    return owns(backgroundGeneration) && !connectionWanted;
   }
 
   synchronized boolean onHeartbeat(long candidateGeneration, long nowMs) {
@@ -92,6 +156,9 @@ final class VoiceConnectionTracker {
     activeAttempt = false;
     open = false;
     mediaConfirmed = false;
+    helloReady = false;
+    health = VoiceServiceHealth.unknown();
+    healthAtMs = -1L;
     return true;
   }
 

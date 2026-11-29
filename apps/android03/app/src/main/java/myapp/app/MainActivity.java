@@ -182,16 +182,11 @@ public class MainActivity extends Activity {
   private String conversationId;
   private volatile boolean autoTranscribe = true;
   private volatile boolean autoSend = true;
-  private volatile boolean serverHelloReady = false;
   private volatile long manualUploadHelloGeneration = -1L;
   private volatile long manualUploadReadyGeneration = -1L;
   private volatile String serverVersion = "";
   private volatile String serverAsr = "";
   private volatile String serverTts = "";
-  private volatile boolean serverReady = false;
-  private volatile boolean serverSttReady = false;
-  private volatile boolean serverAgentReady = false;
-  private volatile boolean serverTtsReady = false;
   private final ArrayList<String> currentVocabulary = new ArrayList<>();
   private volatile boolean userVocabularyConfigured = false;
   private final Object manualRecordingLock = new Object();
@@ -571,7 +566,7 @@ public class MainActivity extends Activity {
       return;
     }
     if (running.get()) return;
-    if (autoTranscribe && !connectionTracker.isOpen()) {
+    if (autoTranscribe && !connectionTracker.hasHello()) {
       captureStartPending = true;
       connectionWanted.set(true);
       setForegroundMode(ForegroundMode.CONNECTING, getString(R.string.detail_connecting));
@@ -582,6 +577,10 @@ public class MainActivity extends Activity {
   }
 
   private void beginCaptureNow() {
+    if (autoTranscribe && !connectionTracker.hasHello()) {
+      captureStartPending = true;
+      return;
+    }
     // The voice server intentionally stops microphone acceptance after a
     // human edits an ASR draft. Do not show a misleading "recording" state
     // while all subsequent audio would be silently discarded by that guard.
@@ -696,7 +695,6 @@ public class MainActivity extends Activity {
     }
     reconnectScheduledGeneration = -1L;
     // No capability learned on a previous socket is valid on this one.
-    serverHelloReady = false;
     manualUploadHelloGeneration = -1L;
     manualUploadReadyGeneration = -1L;
     wsConnecting.set(true);
@@ -711,8 +709,10 @@ public class MainActivity extends Activity {
       WebSocket candidate = wsClient.newWebSocket(
           authorizeVoiceWebSocket(url, privateBearer),
           new VoiceWebSocketListener(generation));
-      if (connectionTracker.owns(generation)) webSocket = candidate;
-      else candidate.cancel();
+      synchronized (connectionTracker) {
+        if (connectionTracker.isActiveAttempt(generation)) webSocket = candidate;
+        else candidate.cancel();
+      }
     } catch (Exception failure) {
       wsConnecting.set(false);
       connectionTracker.onClosed(generation);
@@ -722,7 +722,11 @@ public class MainActivity extends Activity {
   }
 
   private void scheduleReconnect(long failedGeneration, boolean immediate) {
-    if (!connectionWanted.get() || !connectionTracker.owns(failedGeneration)) return;
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      mainHandler.post(() -> scheduleReconnect(failedGeneration, immediate));
+      return;
+    }
+    if (isDestroyed() || !connectionWanted.get() || !connectionTracker.owns(failedGeneration)) return;
     if (reconnectScheduledGeneration == failedGeneration && reconnectRunnable != null) {
       if (!immediate) return;
       mainHandler.removeCallbacks(reconnectRunnable);
@@ -753,22 +757,30 @@ public class MainActivity extends Activity {
   }
 
   private void invalidateCurrentConnection(String reason) {
-    long generation = connectionTracker.currentGeneration();
-    WebSocket socket = webSocket;
-    webSocket = null;
-    wsConnecting.set(false);
-    connectionTracker.onClosed(generation);
+    final long generation;
+    final WebSocket socket;
+    synchronized (connectionTracker) {
+      generation = connectionTracker.currentGeneration();
+      socket = webSocket;
+      webSocket = null;
+      wsConnecting.set(false);
+      connectionTracker.onClosed(generation);
+    }
     appendDiagnostic("Connection replaced: " + reason);
     if (socket != null) socket.cancel();
     if (connectionWanted.get()) scheduleReconnect(generation, false);
   }
 
   private void closeCurrentSocket(String reason, boolean finalClose) {
-    long generation = connectionTracker.currentGeneration();
-    WebSocket socket = webSocket;
-    webSocket = null;
-    wsConnecting.set(false);
-    connectionTracker.onClosed(generation);
+    final long generation;
+    final WebSocket socket;
+    synchronized (connectionTracker) {
+      generation = connectionTracker.currentGeneration();
+      socket = webSocket;
+      webSocket = null;
+      wsConnecting.set(false);
+      connectionTracker.onClosed(generation);
+    }
     if (reconnectRunnable != null) mainHandler.removeCallbacks(reconnectRunnable);
     reconnectScheduledGeneration = -1L;
     if (socket != null) {
@@ -777,8 +789,6 @@ public class MainActivity extends Activity {
         else socket.cancel();
       } catch (Exception ignored) {}
     }
-    serverHelloReady = false;
-    clearComponentHealth();
     updateServiceHealth();
     if (!connectionWanted.get()) setForegroundMode(ForegroundMode.READY, null);
   }
@@ -797,27 +807,33 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onOpen(WebSocket socket, Response response) {
-      if (!current(socket) || !connectionTracker.onOpen(generation, System.currentTimeMillis())) return;
-      webSocket = socket;
-      wsConnecting.set(false);
-      appendDiagnostic("WebSocket connected.");
-      sendClientState();
-      if (running.get()) {
-        setForegroundMode(ForegroundMode.VERIFYING, null);
-        ensureUplinkThread();
-      } else {
-        setForegroundMode(ForegroundMode.READY, getString(R.string.detail_ready_text));
+      synchronized (connectionTracker) {
+        if (!current(socket) || !connectionTracker.onOpen(generation, System.currentTimeMillis())) {
+          socket.cancel();
+          return;
+        }
+        webSocket = socket;
+        wsConnecting.set(false);
+        // Configure the fail-closed manual sending preference before PCM.
+        sendClientState();
       }
-      if (captureStartPending) beginCaptureNow();
+      appendDiagnostic("WebSocket connected; awaiting verified conversation handshake.");
+      runOnUiThread(() -> {
+        if (!connectionTracker.isOpenGeneration(generation) || isDestroyed()) return;
+        if (running.get()) setForegroundMode(ForegroundMode.VERIFYING, null);
+        else if (!connectionTracker.hasHello(generation))
+          setForegroundMode(ForegroundMode.CONNECTING, null);
+        updateServiceHealth();
+      });
     }
 
     @Override public void onMessage(WebSocket socket, String text) {
-      if (!current(socket)) return;
+      if (!current(socket) || !connectionTracker.isOpenGeneration(generation)) return;
       handleWsJson(text, generation);
     }
 
     @Override public void onMessage(WebSocket socket, ByteString bytes) {
-      if (!current(socket)) return;
+      if (!current(socket) || !connectionTracker.hasHello(generation)) return;
       handleWsAudio(bytes.toByteArray(), generation);
     }
 
@@ -826,28 +842,27 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onClosed(WebSocket socket, int code, String reason) {
-      if (!connectionTracker.onClosed(generation)) return;
-      if (webSocket == socket) webSocket = null;
-      wsConnecting.set(false);
-      appendDiagnostic("WebSocket closed: " + code + " " + reason);
-      schedulePendingTypedRetry();
-      serverHelloReady = false;
-      clearComponentHealth();
-      updateServiceHealth();
-      if (connectionWanted.get()) scheduleReconnect(generation, false);
+      finishConnection(socket, "WebSocket closed: " + code + " " + reason);
     }
 
     @Override public void onFailure(WebSocket socket, Throwable failure, Response response) {
-      if (!connectionTracker.onClosed(generation)) return;
-      if (webSocket == socket) webSocket = null;
-      wsConnecting.set(false);
-      appendDiagnostic("WebSocket failure: " + failure.getClass().getSimpleName());
-      schedulePendingTypedRetry();
-      serverHelloReady = false;
-      clearComponentHealth();
-      updateServiceHealth();
-      if (connectionWanted.get()) scheduleReconnect(generation, false);
-      else setForegroundMode(ForegroundMode.READY, null);
+      finishConnection(socket, "WebSocket failure: " + failure.getClass().getSimpleName());
+    }
+
+    private void finishConnection(WebSocket socket, String diagnostic) {
+      synchronized (connectionTracker) {
+        if (!connectionTracker.onClosed(generation)) return;
+        if (webSocket == socket) webSocket = null;
+        wsConnecting.set(false);
+      }
+      appendDiagnostic(diagnostic);
+      runOnUiThread(() -> {
+        if (isDestroyed() || !connectionTracker.owns(generation)) return;
+        schedulePendingTypedRetry();
+        updateServiceHealth();
+        if (connectionWanted.get()) scheduleReconnect(generation, false);
+        else setForegroundMode(ForegroundMode.READY, null);
+      });
     }
   }
 
@@ -856,29 +871,37 @@ public class MainActivity extends Activity {
       JSONObject obj = new JSONObject(text);
       String type = obj.optString("type", "");
       String event = obj.optString("event", "");
-      // These events share the editor and manual-recording ownership state.
-      // Serialize them with user edits/capture and recheck socket ownership
-      // after queuing, especially across hello -> history -> restored -> ready.
-      if ("hello".equals(type) || "history".equals(type)
-          || "manual_upload_ready".equals(type) || "state".equals(type)
-          || "asr".equals(type) || "turn".equals(type) || "error".equals(type)) {
-        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+      if ("hello".equals(type)) {
+        acceptServerHello(obj, listenerGeneration);
+        return;
+      }
+      if (!connectionTracker.hasHello(listenerGeneration)) return;
+      // Serialize shared editor/UI state and recheck ownership after queuing.
+      if ("history".equals(type) || "manual_upload_ready".equals(type)
+          || "state".equals(type) || "asr".equals(type)
+          || "turn".equals(type) || "error".equals(type)) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
           runOnUiThread(() -> {
-            if (connectionTracker.owns(listenerGeneration) && connectionTracker.isOpen())
+            if (connectionTracker.hasHello(listenerGeneration))
               handleWsJson(text, listenerGeneration);
           });
           return;
         }
-        if (!connectionTracker.owns(listenerGeneration) || !connectionTracker.isOpen()) return;
+        if (!connectionTracker.hasHello(listenerGeneration)) return;
       }
       if ("heartbeat".equals(type)) {
-        connectionTracker.onHeartbeat(listenerGeneration, System.currentTimeMillis());
-        applyComponentHealth(obj.optJSONObject("components"));
+        // Legacy heartbeats are bound to the exact authenticated socket.
+        // If a newer server includes a generation, it must also match.
+        if (obj.has("connection_generation") && !VoiceConnectionTracker.matchesGeneration(
+            obj.opt("connection_generation"), listenerGeneration)) return;
+        if (connectionTracker.acceptHealthHeartbeat(listenerGeneration,
+            System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime(),
+            parseComponentHealth(obj.optJSONObject("components")))) updateServiceHealth();
         return;
       }
       if ("media_ack".equals(type)) {
-        long acknowledgedGeneration = obj.optLong("connection_generation", -1L);
-        if (acknowledgedGeneration != listenerGeneration) return;
+        if (!VoiceConnectionTracker.matchesGeneration(
+            obj.opt("connection_generation"), listenerGeneration)) return;
         if (connectionTracker.onMediaAck(listenerGeneration, System.currentTimeMillis())) {
           diagnosticConnectionState = "live; media confirmed";
           if (running.get() && (foregroundMode == ForegroundMode.VERIFYING
@@ -891,61 +914,10 @@ public class MainActivity extends Activity {
         }
         return;
       }
-      if ("hello".equals(type)) {
-        playbackReceiptHelloGeneration =
-            obj.optLong("connection_generation", -1L) == listenerGeneration
-            && conversationId.equals(obj.optString("conversation_id", ""))
-            ? listenerGeneration : -1L;
-        playbackReceiptProtocolGeneration =
-            playbackReceiptHelloGeneration == listenerGeneration
-            && Integer.valueOf(1).equals(obj.opt("playback_receipt_protocol"))
-            ? listenerGeneration : -1L;
-        playbackStopHelloGeneration =
-            obj.optLong("connection_generation", -1L) == listenerGeneration
-            && VoicePlaybackTarget.supportsStopProtocol(obj.opt("playback_stop_protocol"))
-            ? listenerGeneration : -1L;
-        manualUploadReadyGeneration = -1L;
-        manualUploadHelloGeneration =
-            obj.optLong("connection_generation", -1L) == listenerGeneration
-            && VoiceManualUploadIdentity.supportsProtocol(obj.opt("manual_upload_protocol"))
-            ? listenerGeneration : -1L;
-        serverHelloReady = true;
-        serverVersion = obj.optString("version", "");
-        serverAsr = obj.optString("asr", "");
-        serverTts = obj.optString("tts", "");
-        applyComponentHealth(obj.optJSONObject("components"));
-        appendDiagnostic("Server ready: " + serverVersion);
-        JSONArray vocab = obj.optJSONArray("vocabulary");
-        if (!userVocabularyConfigured && vocab != null) {
-          currentVocabulary.clear();
-          for (int i = 0; i < vocab.length(); i++) {
-            String term = vocab.optString(i, "").trim();
-            if (!term.isEmpty()) currentVocabulary.add(term);
-          }
-          saveLocalVocabulary(false);
-        } else if (userVocabularyConfigured) {
-          sendVocabulary();
-        }
-        updateServiceHealth();
-        // If the phone played the previous audio but the server's durable
-        // receipt ACK was lost, send the SAME completion proof on reconnect.
-        // The server deduplicates these using the exact stream identity.
-        sendPendingPlaybackReceipts();
-        if (typedSendPending) runOnUiThread(() -> {
-          if (connectionTracker.owns(listenerGeneration)
-              && connectionTracker.isOpen() && typedSendPending)
-            retryPersistedTypedDraft();
-        });
-        if (manualTranscribePending && manualUploadHelloGeneration != listenerGeneration)
-          holdManualUploadForCompatibilityReview();
-        // A supported hello is not permission to retry: first receive the
-        // restored draft, then the explicit matching-generation ready event.
-        if (!running.get() && foregroundMode != ForegroundMode.THINKING
-            && foregroundMode != ForegroundMode.REVIEW && !manualTranscribePending)
-          setForegroundMode(ForegroundMode.READY, getString(R.string.detail_ready_text));
-      } else if ("manual_upload_ready".equals(type)) {
+      if ("manual_upload_ready".equals(type)) {
         if (manualUploadHelloGeneration != listenerGeneration
-            || obj.optLong("connection_generation", -1L) != listenerGeneration
+            || !VoiceConnectionTracker.matchesGeneration(
+                obj.opt("connection_generation"), listenerGeneration)
             || !VoiceManualUploadIdentity.supportsProtocol(obj.opt("manual_upload_protocol"))) {
           if (manualTranscribePending) holdManualUploadForCompatibilityReview();
           return;
@@ -1155,9 +1127,7 @@ public class MainActivity extends Activity {
           updateTranscriptPanel();
           return;
         }
-        if ("stt".equals(stage)) serverSttReady = false;
-        else if ("tts".equals(stage)) serverTtsReady = false;
-        else if ("llm".equals(stage) || "agent".equals(stage)) serverAgentReady = false;
+        connectionTracker.markDependencyFailure(listenerGeneration, stage);
         updateServiceHealth();
         if ("stt".equals(stage) || "tts".equals(stage)) {
           setForegroundMode(ForegroundMode.READY, getString(R.string.health_strip_text_only));
@@ -1169,6 +1139,57 @@ public class MainActivity extends Activity {
     } catch (Exception failure) {
       appendDiagnostic("Invalid server message: " + failure.getClass().getSimpleName());
     }
+  }
+
+  private void acceptServerHello(JSONObject obj, long listenerGeneration) {
+    synchronized (connectionTracker) {
+      if (!connectionTracker.acceptHello(listenerGeneration,
+        obj.opt("connection_generation"), obj.opt("conversation_id"), conversationId,
+        android.os.SystemClock.elapsedRealtime(),
+        parseComponentHealth(obj.optJSONObject("components")))) {
+      // Do not reopen, resend, or adopt capabilities from an invalid hello.
+      // An already accepted duplicate hello is harmless and ignored.
+      appendDiagnostic("Ignored unbound or duplicate server hello.");
+      updateServiceHealth();
+      return;
+    }
+    playbackReceiptHelloGeneration = listenerGeneration;
+    playbackReceiptProtocolGeneration = Integer.valueOf(1).equals(obj.opt("playback_receipt_protocol"))
+        ? listenerGeneration : -1L;
+    playbackStopHelloGeneration = VoicePlaybackTarget.supportsStopProtocol(obj.opt("playback_stop_protocol"))
+        ? listenerGeneration : -1L;
+    manualUploadReadyGeneration = -1L;
+    manualUploadHelloGeneration = VoiceManualUploadIdentity.supportsProtocol(obj.opt("manual_upload_protocol"))
+        ? listenerGeneration : -1L;
+    serverVersion = obj.optString("version", "");
+    serverAsr = obj.optString("asr", "");
+    serverTts = obj.optString("tts", "");
+    }
+    appendDiagnostic("Server handshake verified.");
+    runOnUiThread(() -> {
+      if (isDestroyed() || !connectionTracker.hasHello(listenerGeneration)) return;
+      JSONArray vocab = obj.optJSONArray("vocabulary");
+      if (!userVocabularyConfigured && vocab != null) {
+        currentVocabulary.clear();
+        for (int i = 0; i < vocab.length(); i++) {
+          String term = vocab.optString(i, "").trim();
+          if (!term.isEmpty()) currentVocabulary.add(term);
+        }
+        saveLocalVocabulary(false);
+      } else if (userVocabularyConfigured) {
+        sendVocabulary();
+      }
+      updateServiceHealth();
+      sendPendingPlaybackReceipts();
+      if (typedSendPending) retryPersistedTypedDraft();
+      if (manualTranscribePending && manualUploadHelloGeneration != listenerGeneration)
+        holdManualUploadForCompatibilityReview();
+      if (captureStartPending && connectionWanted.get()) beginCaptureNow();
+      else if (running.get()) ensureUplinkThread();
+      if (!running.get() && foregroundMode != ForegroundMode.THINKING
+          && foregroundMode != ForegroundMode.REVIEW && !manualTranscribePending)
+        setForegroundMode(ForegroundMode.READY, getString(R.string.detail_ready_text));
+    });
   }
 
   // Shared transport extension points; Android03 behavior is unchanged.
@@ -1234,12 +1255,15 @@ public class MainActivity extends Activity {
   }
 
   private boolean sendAudioFrame(byte[] pcm, int len) {
+    final long generation = connectionTracker.currentGeneration();
     WebSocket socket = webSocket;
-    if (socket == null || !connectionTracker.isOpen() || len <= 0) return false;
+    if (socket == null || !connectionTracker.hasHello(generation)
+        || socket != webSocket || len <= 0) return false;
     if (!ConnectionPolicy.shouldSendAudio(socket.queueSize(), appConfig.maxQueuedAudioBytes)) {
       droppedLiveFrames += 1L;
       return false;
     }
+    if (!connectionTracker.hasHello(generation) || socket != webSocket) return false;
     boolean sent = socket.send(ByteString.of(pcm, 0, len));
     if (!sent) droppedLiveFrames += 1L;
     return sent;
@@ -1803,9 +1827,21 @@ public class MainActivity extends Activity {
         } else {
           try {
             JSONObject json = new JSONObject(body);
-            result = json.optBoolean("ok", false)
-                ? getString(R.string.health_ok)
-                : getString(R.string.health_failed);
+            VoiceServiceHealth h = parseComponentHealth(json.optJSONObject("components"));
+            if (!Boolean.TRUE.equals(json.opt("ok")) || !Boolean.TRUE.equals(json.opt("live"))) {
+              result = getString(R.string.health_failed);
+            } else if (Boolean.TRUE.equals(json.opt("ready"))
+                && h.notice() == VoiceServiceHealth.Notice.DEPENDENCIES_READY) {
+              result = getString(R.string.health_ok);
+            } else if (Boolean.FALSE.equals(json.opt("ready"))
+                && h.notice() == VoiceServiceHealth.Notice.MANUAL_REVIEW_CLASSIFIER_UNAVAILABLE
+                && Boolean.TRUE.equals(json.opt("manual_review_dependencies_ready"))) {
+              result = getString(R.string.health_manual_only);
+            } else if (Boolean.FALSE.equals(json.opt("ready"))) {
+              result = getString(R.string.health_live_not_ready);
+            } else {
+              result = getString(R.string.health_invalid);
+            }
           } catch (Exception ignored) {
             result = getString(R.string.health_invalid);
           }
@@ -1908,7 +1944,7 @@ public class MainActivity extends Activity {
       return;
     }
     WebSocket socket = webSocket;
-    if (socket == null || !connectionTracker.isOpen() || !serverHelloReady
+    if (socket == null || !connectionTracker.isOpen() || !connectionTracker.hasHello()
         || !VoiceCredentialVault.configured(this)) {
       // Keep the exact durable operation; no new identity is allocated here.
       return;
@@ -1968,7 +2004,7 @@ public class MainActivity extends Activity {
     if (typed && !persistTypedIdentity(value)) return;
     String typedId = typed ? pendingTypedRequestId : "";
     WebSocket socket = webSocket;
-    if (socket == null || !connectionTracker.isOpen() || !serverHelloReady) {
+    if (socket == null || !connectionTracker.isOpen() || !connectionTracker.hasHello()) {
       // An explicitly sent typed request has a durable exact identity. A
       // speech draft instead remains for manual review on reconnect; never
       // reinterpret its content as a new typed operation.
@@ -2025,7 +2061,7 @@ public class MainActivity extends Activity {
 
   private void sendVocabulary() {
     WebSocket socket = webSocket;
-    if (socket == null || !connectionTracker.isOpen() || !serverHelloReady) return;
+    if (socket == null || !connectionTracker.isOpen() || !connectionTracker.hasHello()) return;
     try {
       JSONObject obj = new JSONObject();
       obj.put("type", "vocabulary_update");
@@ -2214,7 +2250,7 @@ public class MainActivity extends Activity {
   }
 
   private boolean manualUploadReady(long generation) {
-    return serverHelloReady && VoiceManualUploadIdentity.mayUpload(generation,
+    return connectionTracker.hasHello(generation) && VoiceManualUploadIdentity.mayUpload(generation,
         manualUploadHelloGeneration, manualUploadReadyGeneration, connectionTracker.isOpen())
         && connectionTracker.owns(generation);
   }
@@ -2231,7 +2267,7 @@ public class MainActivity extends Activity {
     synchronized (manualRecordingLock) { pcm = manualRecordingBuffer.toByteArray(); }
     if (pcm.length == 0) return;
     WebSocket socket = webSocket;
-    if (socket == null || !connectionTracker.isOpen() || !serverHelloReady) {
+    if (socket == null || !connectionTracker.isOpen() || !connectionTracker.hasHello()) {
       manualTranscribePending = true;
       connectionWanted.set(true);
       setForegroundMode(ForegroundMode.CONNECTING, getString(R.string.transcribe_needs_connection));
@@ -2333,71 +2369,55 @@ public class MainActivity extends Activity {
     uploader.start();
   }
 
-  private void applyComponentHealth(JSONObject components) {
-    if (components == null) return;
-    serverReady = components.optBoolean("server", connectionTracker.isOpen());
-    serverSttReady = components.optBoolean("stt", false);
-    serverAgentReady = components.optBoolean("agent", false);
-    serverTtsReady = components.optBoolean("tts", false);
-    updateServiceHealth();
-  }
-
-  private void clearComponentHealth() {
-    serverReady = false;
-    serverSttReady = false;
-    serverAgentReady = false;
-    serverTtsReady = false;
-  }
-
-  private String healthWord(boolean ready) {
-    return getString(ready ? R.string.health_ready_word : R.string.health_unavailable_word);
+  private static VoiceServiceHealth parseComponentHealth(JSONObject components) {
+    return VoiceServiceHealth.from(components == null ? null : components::opt);
   }
 
   private void updateServiceHealth() {
     if (componentHealthView == null) return;
-    boolean microphoneAvailable = hasRequiredAudioPermissions();
-    boolean connected = connectionTracker.isOpen() && serverHelloReady;
-    final String value;
-    final boolean visible;
-    if (!microphoneAvailable) {
-      // The primary status already presents the microphone failure and the typed
-      // fallback. Avoid duplicating the same conspicuous error in a second large
-      // strip, which can crowd conversation out at large font scales.
-      value = "";
-      visible = false;
-    } else if (!connected) {
-      value = connectionWanted.get() && hasUsableNetwork()
-          ? getString(R.string.health_strip_connecting)
-          : getString(R.string.health_strip_text_only);
-      visible = true;
-    } else if (!serverReady) {
-      value = getString(R.string.health_strip_server_unavailable);
-      visible = true;
-    } else if (!serverSttReady) {
-      value = getString(R.string.health_strip_stt_unavailable);
-      visible = true;
-    } else if (!serverAgentReady) {
-      value = getString(R.string.health_strip_agent_unavailable);
-      visible = true;
-    } else if (!serverTtsReady) {
-      value = getString(R.string.health_strip_tts_unavailable);
-      visible = true;
-    } else if (running.get()) {
-      value = getString(
-          R.string.health_strip_mic,
-          currentMicrophoneLabel.isEmpty() ? getString(R.string.microphone_unknown) : currentMicrophoneLabel,
-          currentInputDbfs);
-      visible = true;
-    } else {
-      value = "";
-      visible = false;
-    }
+    // Compute from the current generation on the UI thread. A queued render
+    // from a replaced socket cannot repaint its old dependency state.
     runOnUiThread(() -> {
+      if (isDestroyed() || componentHealthView == null) return;
+      String value;
+      if (!hasRequiredAudioPermissions()) {
+        value = "";
+      } else if (!connectionTracker.hasHello()) {
+        value = connectionTracker.isOpen()
+            ? getString(R.string.health_strip_checking)
+            : connectionWanted.get() && hasUsableNetwork()
+                ? getString(R.string.health_strip_connecting)
+                : getString(R.string.health_strip_text_only);
+      } else {
+        VoiceServiceHealth health = connectionTracker.currentHealth(
+            android.os.SystemClock.elapsedRealtime(), appConfig.heartbeatStaleMs);
+        switch (health.notice()) {
+          case SERVER_UNAVAILABLE:
+            value=getString(R.string.health_strip_server_unavailable); break;
+          case TRANSCRIPTION_UNAVAILABLE:
+            value=getString(R.string.health_strip_stt_unavailable); break;
+          case STORAGE_UNAVAILABLE:
+            value=getString(R.string.health_strip_storage_unavailable); break;
+          case DIALOGUE_UNAVAILABLE:
+            value=getString(R.string.health_strip_agent_unavailable); break;
+          case FULL_SERVICE_UNAVAILABLE:
+            value=getString(R.string.health_strip_full_service_unavailable); break;
+          case PLAYBACK_UNAVAILABLE:
+            value=getString(R.string.health_strip_tts_unavailable); break;
+          case MANUAL_REVIEW_CLASSIFIER_UNAVAILABLE:
+            value=getString(R.string.health_strip_manual_review); break;
+          case DEPENDENCIES_READY:
+            value=running.get() ? getString(R.string.health_strip_mic,
+                currentMicrophoneLabel.isEmpty() ? getString(R.string.microphone_unknown)
+                    : currentMicrophoneLabel,currentInputDbfs) : ""; break;
+          default:
+            value=getString(R.string.health_strip_checking);
+        }
+      }
       componentHealthView.setText(value);
-      componentHealthView.setVisibility(visible ? View.VISIBLE : View.GONE);
+      componentHealthView.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
     });
   }
-
 
   private void requestReplay(String kind) {
     String turnId = "assistant".equals(kind) ? latestAssistantTurnId : latestUserTurnId;
@@ -2493,7 +2513,7 @@ public class MainActivity extends Activity {
         obj.optString("stream_id", ""), obj.optInt("generation", -1),
         listenerGeneration, liveAssistant);
     synchronized (playbackStateLock) {
-      if (!connectionTracker.owns(listenerGeneration)) return;
+      if (!connectionTracker.hasHello(listenerGeneration)) return;
       activePcmPlayer = player;
       activePlaybackTarget = target;
       player.startStream(true, liveAssistant, liveAssistant, target);
@@ -2509,7 +2529,7 @@ public class MainActivity extends Activity {
       VoicePlaybackTarget target = activePlaybackTarget;
       if (player == null || target == null || pcm == null || pcm.length == 0
           || target.connectionGeneration != listenerGeneration
-          || !connectionTracker.owns(listenerGeneration)) return;
+          || !connectionTracker.hasHello(listenerGeneration)) return;
       if (!player.append(pcm)) {
         droppedPlaybackChunks += 1L;
         appendDiagnostic("Audio player safety buffer is full; additional audio was rejected.");
@@ -2860,6 +2880,7 @@ public class MainActivity extends Activity {
             invalidateCurrentConnection("media_confirmation_stale");
           }
         }
+        updateServiceHealth();
         mainHandler.postDelayed(this, appConfig.heartbeatCheckMs);
       }
     };
@@ -3210,9 +3231,14 @@ public class MainActivity extends Activity {
   }
 
   @Override protected void onStop() {
+    captureStartPending = false;
     if (running.get()) stopSession();
     connectionWanted.set(false);
-    mainHandler.postDelayed(() -> closeCurrentSocket("app_backgrounded", true), 300L);
+    final long backgroundGeneration = connectionTracker.currentGeneration();
+    mainHandler.postDelayed(() -> {
+      if (connectionTracker.shouldCloseAfterBackground(backgroundGeneration, connectionWanted.get()))
+        closeCurrentSocket("app_backgrounded", true);
+    }, 300L);
     super.onStop();
   }
 

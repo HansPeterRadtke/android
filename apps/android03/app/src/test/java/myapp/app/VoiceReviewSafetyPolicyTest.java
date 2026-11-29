@@ -86,8 +86,22 @@ public class VoiceReviewSafetyPolicyTest {
     assertTrue(ws.contains("voice_classifier_review_required"));
     assertTrue(ws.contains("VoiceReviewSafetyPolicy.isRestoredDraftReason"));
     assertTrue(ws.contains("obj.optBoolean(\"restored\", false)"));
-    assertTrue(ws.contains("retryPersistedTypedDraft()"));
+    // The verified hello moved into a dedicated method. Require the only
+    // reconnect retry to remain behind the exact authenticated handshake
+    // and current-generation UI check, never a media ACK or health event.
+    assertTrue(ws.contains("acceptServerHello(obj, listenerGeneration)"));
+    assertFalse(ws.contains("retryPersistedTypedDraft()"));
+    assertFalse(ws.contains("sendAuthorizedDraft("));
     assertFalse(ws.contains("submitDraft("));
+    String hello = method(code, "private void acceptServerHello(");
+    int accepted = hello.indexOf("connectionTracker.acceptHello(");
+    int current = hello.indexOf("connectionTracker.hasHello(listenerGeneration)");
+    int retry = hello.indexOf("if (typedSendPending) retryPersistedTypedDraft()");
+    assertTrue(accepted >= 0 && current > accepted && retry > current);
+    assertEquals(2, code.split(java.util.regex.Pattern.quote("retryPersistedTypedDraft()"), -1).length - 1);
+    assertFalse(hello.contains("persistTypedIdentity("));
+    assertFalse(hello.contains("sendAuthorizedDraft("));
+    assertFalse(hello.contains("submitDraft("));
   }
 
   @Test public void reviewDetailsAreVisibleAndRetryCannotAllocateNewIdentity() throws Exception {
