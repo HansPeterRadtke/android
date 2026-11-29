@@ -90,6 +90,10 @@ public class MainActivity extends Activity {
   private static final String VOCAB_PREF_KEY = "vocabulary_v1";
   private static final String VOCAB_CONFIGURED_PREF_KEY = "vocabulary_configured_v1";
   private static final String MANUAL_RECORDING_FILE = "voice_unsent_manual.pcm";
+  private static final String MANUAL_UPLOAD_ID_PREF_KEY = "manual_upload_id_v1";
+  private static final String MANUAL_UPLOAD_SHA_PREF_KEY = "manual_upload_pcm_sha256_v1";
+  private static final String MANUAL_REPLACEMENT_PENDING_PREF_KEY =
+      "manual_recording_replacement_pending_v1";
   private static final int PERMISSION_REQUEST = 2;
   private static final int CHANNEL_CONFIG_IN = AudioFormat.CHANNEL_IN_MONO;
   private static final int AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT;
@@ -184,6 +188,12 @@ public class MainActivity extends Activity {
   private final ArrayList<String> currentVocabulary = new ArrayList<>();
   private volatile boolean userVocabularyConfigured = false;
   private final Object manualRecordingLock = new Object();
+  private final Object manualUploadIdentityLock = new Object();
+  // No two uploaders may interleave raw PCM frames for one logical recording.
+  private final AtomicBoolean manualUploadInFlight = new AtomicBoolean(false);
+  // Capturing is not complete until the selected manual PCM and its storage
+  // epoch have both been committed; Start must not race the final UI callback.
+  private final AtomicBoolean manualCaptureFinalizationInFlight = new AtomicBoolean(false);
   private final ByteArrayOutputStream manualRecordingBuffer = new ByteArrayOutputStream();
   private volatile boolean manualRecordingAvailable = false;
   private volatile long lastLevelUiMs = 0L;
@@ -580,12 +590,44 @@ public class MainActivity extends Activity {
       setForegroundMode(ForegroundMode.REVIEW, getString(R.string.detail_review));
       return;
     }
+    if (!VoiceManualCaptureEpochPolicy.canReplaceOldRecording(
+        manualUploadInFlight.get() || manualCaptureFinalizationInFlight.get())) {
+      // Keep the prior PCM and operation ID intact until its uploader or
+      // previous capture finalization has released the recording ownership.
+      captureStartPending = false;
+      setForegroundMode(ForegroundMode.REVIEW,
+          "Previous audio is still being saved or uploaded; retry after it finishes.");
+      return;
+    }
     if (!running.compareAndSet(false, true)) return;
     captureStartPending = false;
     stopRequested = false;
     nextSeq = 0;
     droppedLiveFrames = 0L;
     if (!autoTranscribe) {
+      // This is an explicit NEW recording: it must never reuse the previous
+      // recording's operation identity, even if both PCM byte strings match.
+      // A failed durable preference update must leave the OLD audio intact.
+      if (!manualCaptureFinalizationInFlight.compareAndSet(false, true)) {
+        running.set(false);
+        setForegroundMode(ForegroundMode.REVIEW, "Previous recording is still finalizing.");
+        return;
+      }
+      // Persist the tombstone in the SAME atomic preference commit as the ID
+      // deletion. On crash after this point, a lingering old PCM file must
+      // never be restored and assigned a freshly generated upload ID.
+      if (!beginNewManualCaptureEpoch()) {
+        manualCaptureFinalizationInFlight.set(false);
+        running.set(false);
+        setForegroundMode(ForegroundMode.UNAVAILABLE,
+            "Recording identity storage unavailable; previous audio kept.");
+        return;
+      }
+      // A new explicit capture supersedes the prior locally queued manual
+      // retry and prior manual-submit cleanup. Late old-ID ASR finals will be
+      // rejected by the recording identity check, not applied to this PCM.
+      manualTranscribePending = false;
+      manualTranscriptPendingSubmission = false;
       synchronized (manualRecordingLock) { manualRecordingBuffer.reset(); }
       manualRecordingAvailable = false;
       deleteManualRecordingFile();
@@ -898,6 +940,16 @@ public class MainActivity extends Activity {
             if (!userClaimedDraft) setDraftText(heard, true);
           }
         } else if ("final".equals(event)) {
+          // Newer receivers bind manual ASR acknowledgements to the exact
+          // PCM upload identity. Ignore a stale prior recording's final reply
+          // when a different recording is retained or retrying locally.
+          String serverUploadId = obj.optString("manual_upload_id", "");
+          String retainedId = historyPrefs.getString(MANUAL_UPLOAD_ID_PREF_KEY, "");
+          if (!VoiceManualUploadIdentity.matchesServerFinalId(retainedId,
+              serverUploadId, manualRecordingAvailable || manualTranscribePending)) {
+            appendDiagnostic("Stale manual transcription acknowledgement withheld.");
+            return;
+          }
           pendingTurnId = obj.optString("turn_id", "");
           latestUserTurnId = pendingTurnId;
           replayUserAvailable = obj.optBoolean("has_user_audio", false);
@@ -978,6 +1030,20 @@ public class MainActivity extends Activity {
         handleWorkerEvent(obj);
       } else if ("error".equals(type)) {
         String stage = obj.optString("stage", "");
+        String message = obj.optString("message", "");
+        if ("upload".equals(stage) && ("manual_upload_id_conflict".equals(message)
+            || "manual_upload_identity_invalid".equals(message)
+            || "manual_audio_hash_mismatch".equals(message))) {
+          // A conflict is not a temporary network outage. Keep the captured
+          // audio and require the user to review rather than automatically
+          // making a new request ID or looping on reconnect.
+          manualTranscribePending = false;
+          setForegroundMode(ForegroundMode.REVIEW,
+              "Saved recording retained; manual upload identity needs review.");
+          appendDiagnostic("Server rejected manual upload identity: " + message);
+          updateTranscriptPanel();
+          return;
+        }
         if ("stt".equals(stage)) serverSttReady = false;
         else if ("tts".equals(stage)) serverTtsReady = false;
         else if ("llm".equals(stage) || "agent".equals(stage)) serverAgentReady = false;
@@ -1110,9 +1176,12 @@ public class MainActivity extends Activity {
           lastLevelUiMs = now;
           updateServiceHealth();
         }
-        if (autoTranscribe) {
+        if (!VoiceManualCaptureEpochPolicy.captureIsManual(
+            manualCaptureFinalizationInFlight.get())) {
           sendAudioFrame(pcm, pcm.length);
         } else {
+          // This capture started in explicit manual mode. A settings toggle
+          // while Stop awaits its save callback must not upload these bytes.
           boolean accepted;
           synchronized (manualRecordingLock) {
             accepted = manualRecordingBuffer.size() + pcm.length <= appConfig.manualRecordingMaxBytes;
@@ -1126,7 +1195,9 @@ public class MainActivity extends Activity {
         }
         nextSeq += 1;
       }
-      if (autoTranscribe) sendControl("end_utterance", "capture_stopped", nextSeq, 0.0, 0.0);
+      if (!VoiceManualCaptureEpochPolicy.captureIsManual(
+          manualCaptureFinalizationInFlight.get()))
+        sendControl("end_utterance", "capture_stopped", nextSeq, 0.0, 0.0);
     } catch (Exception failure) {
       running.set(false);
       setForegroundMode(ForegroundMode.MICROPHONE_ERROR, null);
@@ -1137,7 +1208,8 @@ public class MainActivity extends Activity {
       try { if (recorder != null) recorder.stop(); } catch (Exception ignored) {}
       try { if (recorder != null) recorder.release(); } catch (Exception ignored) {}
       try { if (route != null) route.release(); } catch (Exception ignored) {}
-      if (!autoTranscribe) mainHandler.post(this::finishManualRecordingCapture);
+      if (manualCaptureFinalizationInFlight.get())
+        mainHandler.post(this::finishManualRecordingCapture);
       updateServiceHealth();
     }
   }
@@ -1812,13 +1884,69 @@ public class MainActivity extends Activity {
     return new File(getFilesDir(), MANUAL_RECORDING_FILE);
   }
 
-  private void persistManualRecording() {
+  private boolean beginNewManualCaptureEpoch() {
+    synchronized (manualUploadIdentityLock) {
+      return historyPrefs.edit()
+          .remove(MANUAL_UPLOAD_ID_PREF_KEY)
+          .remove(MANUAL_UPLOAD_SHA_PREF_KEY)
+          .putBoolean(MANUAL_REPLACEMENT_PENDING_PREF_KEY, true)
+          .commit();
+    }
+  }
+
+  private boolean confirmNewManualRecordingSaved() {
+    synchronized (manualUploadIdentityLock) {
+      // Called only after the fresh capture was written and fsynced.
+      return historyPrefs.edit().remove(MANUAL_REPLACEMENT_PENDING_PREF_KEY).commit();
+    }
+  }
+
+  private boolean clearManualUploadIdentity() {
+    synchronized (manualUploadIdentityLock) {
+      return historyPrefs.edit()
+          .remove(MANUAL_UPLOAD_ID_PREF_KEY)
+          .remove(MANUAL_UPLOAD_SHA_PREF_KEY)
+          .remove(MANUAL_REPLACEMENT_PENDING_PREF_KEY)
+          .commit();
+    }
+  }
+
+  private VoiceManualUploadIdentity durableManualUploadIdentity(byte[] pcm)
+      throws IOException {
+    synchronized (manualUploadIdentityLock) {
+      try {
+        if (historyPrefs.getBoolean(MANUAL_REPLACEMENT_PENDING_PREF_KEY, false))
+          throw new IOException("Unfinished manual capture must not be uploaded");
+      } catch (ClassCastException corruptFlag) {
+        throw new IOException("Manual recording replacement state is invalid", corruptFlag);
+      }
+      final String priorId = historyPrefs.getString(MANUAL_UPLOAD_ID_PREF_KEY, "");
+      final String priorSha = historyPrefs.getString(MANUAL_UPLOAD_SHA_PREF_KEY, "");
+      final VoiceManualUploadIdentity identity;
+      try {
+        identity = VoiceManualUploadIdentity.resolve(priorId, priorSha, pcm);
+      } catch (IllegalArgumentException invalid) {
+        // Changed or corrupted saved metadata is NOT a license to generate a
+        // second operation ID and possibly replay an earlier unknown action.
+        throw new IOException("Saved manual recording identity requires review", invalid);
+      }
+      if (identity.newlyCreated && !historyPrefs.edit()
+          .putString(MANUAL_UPLOAD_ID_PREF_KEY, identity.id)
+          .putString(MANUAL_UPLOAD_SHA_PREF_KEY, identity.pcmSha256)
+          .commit()) {
+        throw new IOException("Unable to persist manual upload identity");
+      }
+      return identity;
+    }
+  }
+
+  private boolean persistManualRecording() {
     byte[] pcm;
     synchronized (manualRecordingLock) { pcm = manualRecordingBuffer.toByteArray(); }
     File target = manualRecordingFile();
     if (pcm.length == 0) {
       if (target.exists()) target.delete();
-      return;
+      return false;
     }
     File temp = new File(getFilesDir(), MANUAL_RECORDING_FILE + ".tmp");
     try (FileOutputStream out = new FileOutputStream(temp)) {
@@ -1826,13 +1954,26 @@ public class MainActivity extends Activity {
       out.getFD().sync();
       if (target.exists() && !target.delete()) throw new IOException("Could not replace saved recording");
       if (!temp.renameTo(target)) throw new IOException("Could not publish saved recording");
+      return true;
     } catch (Exception failure) {
       appendDiagnostic("Recording save failed: " + failure.getClass().getSimpleName());
       temp.delete();
+      return false;
     }
   }
 
   private void restoreManualRecording() {
+    boolean replacementPending;
+    try {
+      replacementPending = historyPrefs.getBoolean(
+          MANUAL_REPLACEMENT_PENDING_PREF_KEY, false);
+    } catch (ClassCastException corruptFlag) {
+      replacementPending = true; // Never interpret corrupted metadata as a fresh intent.
+    }
+    if (!VoiceManualCaptureEpochPolicy.mayRestoreSavedAudio(replacementPending)) {
+      appendDiagnostic("Interrupted manual recording replacement; old saved audio withheld from automatic retry.");
+      return;
+    }
     File file = manualRecordingFile();
     if (!file.isFile() || file.length() <= 0 || file.length() > appConfig.manualRecordingMaxBytes) {
       if (file.exists() && file.length() > appConfig.manualRecordingMaxBytes) file.delete();
@@ -1870,22 +2011,41 @@ public class MainActivity extends Activity {
     manualRecordingAvailable = false;
     manualTranscribePending = false;
     deleteManualRecordingFile();
+    if (!clearManualUploadIdentity()) {
+      appendDiagnostic("Could not clear the old manual upload identity.");
+    }
     if (userPlayer != null) userPlayer.setStaticPcm(null);
     updateTranscriptPanel();
   }
 
   private void finishManualRecordingCapture() {
-    if (autoTranscribe) return;
-    byte[] pcm;
-    synchronized (manualRecordingLock) { pcm = manualRecordingBuffer.toByteArray(); }
-    manualRecordingAvailable = pcm.length > 0;
-    if (userPlayer != null) userPlayer.setStaticPcm(pcm);
-    persistManualRecording();
-    runOnUiThread(() -> startButton.setText(R.string.start_recording));
-    setForegroundMode(
-        manualRecordingAvailable ? ForegroundMode.REVIEW : ForegroundMode.READY,
-        manualRecordingAvailable ? getString(R.string.recording_ready) : getString(R.string.detail_ready_text));
-    updateTranscriptPanel();
+    try {
+      if (!VoiceManualCaptureEpochPolicy.captureIsManual(
+          manualCaptureFinalizationInFlight.get())) return;
+      byte[] pcm;
+      synchronized (manualRecordingLock) { pcm = manualRecordingBuffer.toByteArray(); }
+      if (userPlayer != null) userPlayer.setStaticPcm(pcm);
+      boolean written = pcm.length > 0 && persistManualRecording();
+      // Invalidate the crash tombstone only after fresh PCM is durable.
+      boolean committed = written && confirmNewManualRecordingSaved();
+      manualRecordingAvailable = VoiceManualCaptureEpochPolicy.mayTranscribe(
+          written, !committed);
+      runOnUiThread(() -> startButton.setText(R.string.start_recording));
+      if (!manualRecordingAvailable && pcm.length > 0) {
+        appendDiagnostic("Manual recording could not be committed safely; transcription withheld.");
+        setForegroundMode(ForegroundMode.REVIEW,
+            "Saved audio needs storage repair before transcription; no upload was sent.");
+      } else {
+        setForegroundMode(
+            manualRecordingAvailable ? ForegroundMode.REVIEW : ForegroundMode.READY,
+            manualRecordingAvailable ? getString(R.string.recording_ready) : getString(R.string.detail_ready_text));
+      }
+      updateTranscriptPanel();
+    } finally {
+      // A second capture must never run before this posted saving callback
+      // finished, even though Stop already changed running to false.
+      manualCaptureFinalizationInFlight.set(false);
+    }
   }
 
   private void transcribeManualRecording() {
@@ -1901,6 +2061,20 @@ public class MainActivity extends Activity {
       if (hasUsableNetwork()) connectWebSocket();
       return;
     }
+    if (!manualUploadInFlight.compareAndSet(false, true)) return;
+    final VoiceManualUploadIdentity identity;
+    try {
+      // Commit the ID and the exact PCM digest durably BEFORE any upload frame.
+      // Lost network ACKs must reuse this pair, not generate another intent.
+      identity = durableManualUploadIdentity(pcm);
+    } catch (IOException failure) {
+      manualUploadInFlight.set(false);
+      manualTranscribePending = false;
+      appendDiagnostic("Manual audio identity persistence failed: " + failure.getClass().getSimpleName());
+      setForegroundMode(ForegroundMode.REVIEW,
+          "Saved recording retained; automatic retry withheld for review.");
+      return;
+    }
     manualTranscribePending = true;
     setForegroundMode(ForegroundMode.TRANSCRIBING, null);
     updateTranscriptPanel();
@@ -1909,10 +2083,15 @@ public class MainActivity extends Activity {
         JSONObject begin = new JSONObject();
         begin.put("type", "begin_manual_utterance");
         begin.put("reason", "manual_transcribe");
+        begin.put("manual_upload_id", identity.id);
+        begin.put("manual_audio_sha256", identity.pcmSha256);
+        if (socket != webSocket || !connectionTracker.isOpen() || !manualTranscribePending)
+          throw new IOException("Manual upload canceled before start");
         if (!socket.send(begin.toString())) throw new IOException("Manual upload start rejected");
         int chunk = Math.max(2, appConfig.sampleRate * 2 * appConfig.frameMs / 1000);
         for (int offset = 0; offset < pcm.length; offset += chunk) {
-          if (socket != webSocket || !connectionTracker.isOpen()) throw new IOException("Connection changed during upload");
+          if (socket != webSocket || !connectionTracker.isOpen() || !manualTranscribePending)
+            throw new IOException("Manual upload canceled or connection changed");
           long deadline = System.currentTimeMillis() + Math.max(appConfig.connectTimeoutMs, 15000L);
           while (socket.queueSize() > appConfig.maxQueuedAudioBytes / 2L) {
             if (System.currentTimeMillis() >= deadline) throw new IOException("Manual audio upload backpressure timeout");
@@ -1921,6 +2100,8 @@ public class MainActivity extends Activity {
           int length = Math.min(chunk, pcm.length - offset);
           if (!socket.send(ByteString.of(pcm, offset, length))) throw new IOException("Manual audio upload rejected");
         }
+        if (socket != webSocket || !connectionTracker.isOpen() || !manualTranscribePending)
+          throw new IOException("Manual upload canceled before completion");
         JSONObject end = new JSONObject();
         end.put("type", "end_utterance");
         end.put("reason", "manual_transcribe");
@@ -1937,6 +2118,17 @@ public class MainActivity extends Activity {
           setForegroundMode(ForegroundMode.RECONNECTING, getString(R.string.transcribe_needs_connection));
           updateTranscriptPanel();
         });
+      } finally {
+        manualUploadInFlight.set(false);
+        // If the connection was replaced while our old uploader still owned
+        // the frames, the new hello may have deferred its retry. Resume only
+        // the same durable ID and PCM; never create another model operation.
+        if (manualTranscribePending && socket != webSocket) {
+          mainHandler.post(() -> {
+            if (manualTranscribePending && serverHelloReady && connectionTracker.isOpen())
+              transcribeManualRecording();
+          });
+        }
       }
     }, "manual-transcription-upload");
     uploader.start();

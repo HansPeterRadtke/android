@@ -43,6 +43,7 @@ Interaction rules:
 - Agent messages are not user-editable in normal mode.
 - Manual player Pause/Stop is immediate. Automatic barge-in requires semantic interruption intent; VAD/volume alone never cancels speech.
 - Reconnection preserves conversation and the current unsent message/recording. Stale sockets cannot mutate current UI state.
+- A manually saved recording has one durable content-bound upload identity across a retry. Changed bytes, mismatched acknowledgements or conflicting identifiers must stop automatic resubmission and leave the recording available for explicit review. See [the paired manual-retry protocol](docs/manual-audio-identity-retry-2026-11-26.md). This protects only a compatible upgraded server, not the older installed receiver.
 
 Layout and hierarchy:
 - Phone portrait: compact top state plus settings icon, conversation takes remaining flexible height, contextual audio directly above the composer, composer pinned at the bottom.

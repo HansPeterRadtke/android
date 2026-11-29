@@ -1,0 +1,83 @@
+package myapp.app;
+
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.UUID;
+
+/** Stable, content-bound identity for an explicitly recorded manual PCM utterance.
+ *
+ * The caller must durably commit a new identity before any WebSocket frames
+ * are emitted, and reuse the identical pair after a lost acknowledgement.
+ * Never derive an identity only from speech audio: a new recording containing
+ * identical words is still a new user intent and must receive a new ID.
+ */
+final class VoiceManualUploadIdentity {
+  final String id;
+  final String pcmSha256;
+  final boolean newlyCreated;
+
+  private VoiceManualUploadIdentity(String id, String pcmSha256, boolean newlyCreated) {
+    this.id = id;
+    this.pcmSha256 = pcmSha256;
+    this.newlyCreated = newlyCreated;
+  }
+
+  static boolean validId(String value) {
+    return value != null && value.matches("[0-9a-f]{32}");
+  }
+
+  static boolean validSha256(String value) {
+    return value != null && value.matches("[0-9a-f]{64}");
+  }
+
+  static String sha256(byte[] pcm) {
+    if (pcm == null || pcm.length == 0) throw new IllegalArgumentException("empty manual recording");
+    final byte[] digest;
+    try {
+      digest = MessageDigest.getInstance("SHA-256").digest(pcm);
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 unavailable", impossible);
+    }
+    final char[] hex = new char[digest.length * 2];
+    for (int i = 0; i < digest.length; i++) {
+      int b = digest[i] & 0xff;
+      hex[i * 2] = Character.forDigit((b >>> 4) & 0xf, 16);
+      hex[i * 2 + 1] = Character.forDigit(b & 0xf, 16);
+    }
+    return new String(hex);
+  }
+
+  static boolean matchesServerFinalId(String storedId, String returnedId,
+      boolean currentManualRecordingRelevant) {
+    if (returnedId == null || returnedId.isEmpty()) {
+      // Ordinary automatic ASR and older receivers have no manual upload ID.
+      // Keep legacy behavior but do not claim correlated retry safety there.
+      return true;
+    }
+    // A nonempty ID is specifically a MANUAL recording acknowledgment.
+    // Reject it after that local recording has been cleared or replaced,
+    // even when the server reused the same WebSocket connection and echoed
+    // an ID that used to be valid. Otherwise a late final can replace a
+    // different current draft without a network reconnect.
+    return currentManualRecordingRelevant && validId(storedId)
+        && storedId.equals(returnedId);
+  }
+
+  static VoiceManualUploadIdentity resolve(String storedId, String storedSha256, byte[] pcm) {
+    String digest = sha256(pcm);
+    String id = storedId == null ? "" : storedId;
+    String previousHash = storedSha256 == null ? "" : storedSha256;
+    if (id.isEmpty() && previousHash.isEmpty()) {
+      // A new explicit recording, not a duplicate of an older same-audio turn.
+      String created = UUID.randomUUID().toString().replace("-", "");
+      if (!validId(created)) throw new IllegalStateException("Invalid random upload identity");
+      return new VoiceManualUploadIdentity(created, digest, true);
+    }
+    if (!validId(id) || !validSha256(previousHash) || !previousHash.equals(digest)) {
+      // An uncertain earlier operation must never acquire a *different* ID and
+      // silently replay an external effect; keep the saved audio for review.
+      throw new IllegalArgumentException("Saved manual upload identity does not match retained audio");
+    }
+    return new VoiceManualUploadIdentity(id, digest, false);
+  }
+}
