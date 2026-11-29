@@ -443,7 +443,9 @@ final class VoicePcmPlayerView extends LinearLayout {
         // Later stream replacement must not erase an already heard reply.
         // MainActivity independently fences any UI change to the current
         // stream and acknowledges only the captured immutable tuple.
-        handler.post(() -> audibleReceipt.onTarget(receiptTarget));
+        // Persist the captured proof immediately on this worker, before
+        // posting UI work which could disappear when the Activity dies.
+        audibleReceipt.onTarget(receiptTarget);
       }
       if (playbackFailed) {
         final long failedSerial = failureSerial;

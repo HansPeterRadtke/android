@@ -137,9 +137,11 @@ public class MainActivity extends Activity {
   // Audible completion proofs are retained independently of the active
   // stream. New playback, replay or stopping another stream cannot erase
   // an already completed device playback proof.
-  private final VoicePlaybackReceiptQueue pendingPlaybackReceipts =
-      new VoicePlaybackReceiptQueue();
+  private VoicePlaybackReceiptQueue pendingPlaybackReceipts;
+  private String playbackReceiptEndpoint;
   private volatile long playbackReceiptHelloGeneration = -1L;
+  private volatile long playbackReceiptProtocolGeneration = -1L;
+  private long playbackReceiptSyncSentGeneration = -1L;
   private MaterialButton startButton;
   private MaterialButton settingsButton;
   private MaterialButton diagnosticsButton;
@@ -283,6 +285,11 @@ public class MainActivity extends Activity {
       conversationId = "android-v2-" + java.util.UUID.randomUUID();
       historyPrefs.edit().putString(CONVERSATION_PREF_KEY, conversationId).apply();
     }
+    playbackReceiptEndpoint = getVoiceWebSocketEndpoint();
+    pendingPlaybackReceipts = VoicePlaybackReceiptStore.open(this,
+        playbackReceiptEndpoint,conversationId);
+    if (!pendingPlaybackReceipts.isAvailable())
+      appendDiagnostic("Playback receipt journal unavailable; automatic recovered playback withheld on compatible receivers.");
     wsClient = new OkHttpClient.Builder()
         .connectTimeout(appConfig.connectTimeoutMs, TimeUnit.MILLISECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -644,6 +651,9 @@ public class MainActivity extends Activity {
 
   private void connectWebSocket() {
     if (!connectionWanted.get() || wsClient == null || connectionTracker.isOpen() || wsConnecting.get()) return;
+    // Endpoint settings recreate this Activity. Never carry a proof from
+    // its old endpoint into a handshake during that transition.
+    if (!java.util.Objects.equals(playbackReceiptEndpoint,getVoiceWebSocketEndpoint())) return;
     // Unwrap a separately provisioned, non-exportable Keystore-protected
     // credential only for this authenticated handshake. Never store it in an
     // APK, history, URL or logging. Corrupt/missing device storage fails shut.
@@ -695,9 +705,9 @@ public class MainActivity extends Activity {
     if (previous != null) previous.cancel();
     setForegroundMode(ForegroundMode.CONNECTING, null);
     try {
-      String url = getVoiceWebSocketEndpoint()
+      String url = playbackReceiptEndpoint
           + "?conversation=" + enc(conversationId)
-          + "&generation=" + generation;
+          + "&generation=" + generation + "&playback_receipt_protocol=1";
       WebSocket candidate = wsClient.newWebSocket(
           authorizeVoiceWebSocket(url, privateBearer),
           new VoiceWebSocketListener(generation));
@@ -884,6 +894,11 @@ public class MainActivity extends Activity {
       if ("hello".equals(type)) {
         playbackReceiptHelloGeneration =
             obj.optLong("connection_generation", -1L) == listenerGeneration
+            && conversationId.equals(obj.optString("conversation_id", ""))
+            ? listenerGeneration : -1L;
+        playbackReceiptProtocolGeneration =
+            playbackReceiptHelloGeneration == listenerGeneration
+            && Integer.valueOf(1).equals(obj.opt("playback_receipt_protocol"))
             ? listenerGeneration : -1L;
         playbackStopHelloGeneration =
             obj.optLong("connection_generation", -1L) == listenerGeneration
@@ -941,11 +956,33 @@ public class MainActivity extends Activity {
         // Correlated stop receipts never cancel whatever is playing now.
         if (!"stopped".equals(obj.optString("status")))
           appendDiagnostic("Remote playback stop was not confirmed: " + obj.optString("status"));
+      } else if ("playback_receipt_sync_ack".equals(type)) {
+        if (!connectionTracker.owns(listenerGeneration)
+            || playbackReceiptProtocolGeneration != listenerGeneration
+            || obj.optLong("connection_generation",-1L) != listenerGeneration) return;
+        if (!"reconciled".equals(obj.optString("status"))) {
+          showReceiptJournalWarning("Remote receipt reconciliation unavailable; recovered playback withheld.");
+          return;
+        }
+        JSONArray receipts = obj.optJSONArray("receipts");
+        if (receipts != null && receipts.length() <= VoicePlaybackReceiptQueue.DEFAULT_LIMIT) {
+          for (int i=0;i<receipts.length();i++) {
+            JSONObject row = receipts.optJSONObject(i);
+            if (row != null) applyPlaybackDisposition(row);
+          }
+        }
+      } else if ("playback_receipt_rejected".equals(type)) {
+        if (connectionTracker.owns(listenerGeneration)
+            && playbackReceiptProtocolGeneration == listenerGeneration)
+          applyPlaybackDisposition(obj);
       } else if ("playback_ack".equals(type)) {
         if (connectionTracker.owns(listenerGeneration)
+            && playbackReceiptHelloGeneration == listenerGeneration
             && pendingPlaybackReceipts.confirm(obj.opt("turn_id"),
                 obj.opt("stream_id"), obj.opt("generation")))
           appendDiagnostic("Assistant playback receipt confirmed by server.");
+        if (!pendingPlaybackReceipts.isAvailable())
+          showReceiptJournalWarning("Playback receipt storage failed; proof retained for recovery.");
       } else if ("history".equals(type)) {
         replaceConversationHistory(obj.optJSONArray("turns"), listenerGeneration);
       } else if ("state".equals(type)) {
@@ -2503,22 +2540,41 @@ public class MainActivity extends Activity {
     if (!live) showListeningState();
   }
 
+  private void showReceiptJournalWarning(String detail) {
+    appendDiagnostic(detail);
+    runOnUiThread(() -> {
+      if (!isDestroyed()) android.widget.Toast.makeText(this,
+          R.string.playback_receipt_not_retained, android.widget.Toast.LENGTH_SHORT).show();
+    });
+  }
+
+  private void applyPlaybackDisposition(JSONObject row) {
+    Object status = row.opt("status");
+    if (pendingPlaybackReceipts.reconcile(row.opt("turn_id"),row.opt("stream_id"),
+        row.opt("generation"),status)) {
+      if ("confirmed".equals(status)) appendDiagnostic("Assistant playback receipt confirmed by server.");
+      else appendDiagnostic("Obsolete playback proof retired without claiming playback: "+status);
+    }
+    if (!pendingPlaybackReceipts.isAvailable())
+      showReceiptJournalWarning("Playback receipt storage failed; proof retained for recovery.");
+  }
+
   private void ackAssistantPlayback(VoicePlaybackTarget target) {
-    // The player captured this immutable target while its actual playback
-    // head had finished. It may be dispatched after another stream starts.
-    // Keep that proof, but never change the newer stream's UI state.
+    // Runs on the player thread as soon as the playback-head proof is
+    // captured. Synchronously persist before posting to UI or network.
     if (!pendingPlaybackReceipts.retain(target)) {
-      appendDiagnostic("Playback completion could not be retained; remote completion unconfirmed.");
-      runOnUiThread(() -> android.widget.Toast.makeText(this,
-          R.string.playback_receipt_not_retained, android.widget.Toast.LENGTH_SHORT).show());
+      showReceiptJournalWarning("Playback completion could not be retained; remote completion unconfirmed.");
       return;
     }
-    synchronized (playbackStateLock) {
-      if (activePlaybackTarget == target
-          && (foregroundMode == ForegroundMode.SPEAKING
-              || foregroundMode == ForegroundMode.BUFFERING)) showListeningState();
-    }
-    sendPendingPlaybackReceipts();
+    runOnUiThread(() -> {
+      if (isDestroyed()) return;
+      synchronized (playbackStateLock) {
+        if (activePlaybackTarget == target
+            && (foregroundMode == ForegroundMode.SPEAKING
+                || foregroundMode == ForegroundMode.BUFFERING)) showListeningState();
+      }
+      sendPendingPlaybackReceipts();
+    });
   }
 
   private void onPlaybackStopped(VoicePlaybackTarget target) {
@@ -2577,28 +2633,53 @@ public class MainActivity extends Activity {
           R.string.playback_stop_local_only, android.widget.Toast.LENGTH_SHORT).show());
   }
 
-  private void sendPendingPlaybackReceipts() {
+  private synchronized void sendPendingPlaybackReceipts() {
     WebSocket socket = webSocket;
     long connection = connectionTracker.currentGeneration();
     if (socket == null || !connectionTracker.isOpen()
-        || connection != playbackReceiptHelloGeneration) return;
-    for (VoicePlaybackTarget target : pendingPlaybackReceipts.snapshot()) {
-      try {
-        JSONObject receipt = new JSONObject();
-        receipt.put("type", "playback_completed");
-        receipt.put("turn_id", target.turnId);
-        receipt.put("stream_id", target.streamId);
-        receipt.put("generation", target.generation);
+        || connection != playbackReceiptHelloGeneration
+        || !java.util.Objects.equals(playbackReceiptEndpoint,getVoiceWebSocketEndpoint())) return;
+    if (!pendingPlaybackReceipts.isAvailable()) {
+      showReceiptJournalWarning("Playback receipt journal unavailable; no reconciliation sent.");
+      return;
+    }
+    try {
+      if (connection == playbackReceiptProtocolGeneration
+          && connection != playbackReceiptSyncSentGeneration) {
+        JSONArray batch = new JSONArray();
+        for (VoicePlaybackTarget target : pendingPlaybackReceipts.snapshot())
+          batch.put(playbackReceiptJson(target));
+        JSONObject sync = new JSONObject();
+        sync.put("type","playback_receipt_sync");
+        sync.put("playback_receipt_protocol",1);
+        sync.put("connection_generation",connection);
+        sync.put("receipts",batch);
+        if (socket == webSocket && connectionTracker.owns(connection)
+            && connectionTracker.isOpen() && socket.send(sync.toString()))
+          playbackReceiptSyncSentGeneration = connection;
+        else appendDiagnostic("Playback completion retained for reconnect.");
+        return;
+      }
+      for (VoicePlaybackTarget target : pendingPlaybackReceipts.snapshot()) {
+        JSONObject receipt = playbackReceiptJson(target);
+        receipt.put("type","playback_completed");
         if (socket != webSocket || !connectionTracker.owns(connection)
             || !connectionTracker.isOpen() || !socket.send(receipt.toString())) {
           appendDiagnostic("Playback completion retained for reconnect.");
           return;
         }
-      } catch (Exception failure) {
-        appendDiagnostic("Playback completion retained for reconnect.");
-        return;
       }
+    } catch (Exception failure) {
+      appendDiagnostic("Playback completion retained for reconnect.");
     }
+  }
+
+  private static JSONObject playbackReceiptJson(VoicePlaybackTarget target) throws org.json.JSONException {
+    JSONObject receipt = new JSONObject();
+    receipt.put("turn_id",target.turnId);
+    receipt.put("stream_id",target.streamId);
+    receipt.put("generation",target.generation);
+    return receipt;
   }
 
   private void stopPlaybackLocal(String reason) {

@@ -59,4 +59,74 @@ public class VoicePlaybackReceiptQueueTest {
     assertFalse(queue.retain(null));
     assertTrue(queue.snapshot().isEmpty());
   }
+  private static final class Store implements VoicePlaybackReceiptQueue.Store {
+    String data;
+    boolean failWrite;
+    int writes;
+    public String read() { return data; }
+    public void write(String snapshot) throws java.io.IOException {
+      if (failWrite) throw new java.io.IOException("fixture disk failure");
+      data=snapshot; writes++;
+    }
+  }
+
+  @Test public void durableJournalReopensAndRetiresOnlyExactAuthoritativeDisposition() {
+    Store store=new Store();
+    VoicePlaybackReceiptQueue first=new VoicePlaybackReceiptQueue(128,store);
+    assertTrue(first.retain(target("one",A,2,5)));
+    assertTrue(first.retain(target("two",B,3,5)));
+    assertEquals(2,store.writes);
+    VoicePlaybackReceiptQueue reopened=new VoicePlaybackReceiptQueue(128,store);
+    assertTrue(reopened.isAvailable());
+    assertEquals(2,reopened.snapshot().size());
+    assertFalse(reopened.reconcile("one",A,2,"unknown"));
+    assertFalse(reopened.reconcile("one",A,2,"untransmitted"));
+    assertFalse(reopened.reconcile("one",A,3,"superseded"));
+    assertEquals(2,store.writes);
+    assertTrue(reopened.reconcile("one",A,2,"confirmed"));
+    assertTrue(reopened.reconcile("two",B,3,"superseded"));
+    assertTrue(new VoicePlaybackReceiptQueue(128,store).snapshot().isEmpty());
+    assertEquals(4,store.writes);
+  }
+
+  @Test public void corruptJournalRemainsUntouchedAndCannotAuthoriseEmptySync() {
+    for(String raw:new String[]{"","voice-receipts-v1\ntruncated",
+        "voice-receipts-v1\none\t"+A+"\t02\t5\n",
+        "voice-receipts-v1\none\t"+A+"\t2\t5\ntwo\t"+A+"\t3\t5\n"}) {
+      Store store=new Store();store.data=raw;
+      VoicePlaybackReceiptQueue queue=new VoicePlaybackReceiptQueue(128,store);
+      assertFalse(queue.isAvailable());
+      assertFalse(queue.retain(target("one",A,2,5)));
+      assertEquals(raw,store.data);
+      assertEquals(0,store.writes);
+    }
+  }
+
+  @Test public void failedWriteDoesNotClaimDurabilityOrEraseAnOlderProof() {
+    Store store=new Store();
+    VoicePlaybackReceiptQueue queue=new VoicePlaybackReceiptQueue(128,store);
+    assertTrue(queue.retain(target("one",A,2,5)));
+    String retained=store.data;
+    store.failWrite=true;
+    assertFalse(queue.confirm("one",A,2));
+    assertFalse(queue.isAvailable());
+    assertFalse(queue.retain(target("two",B,3,5)));
+    assertEquals(retained,store.data);
+    assertEquals(1,queue.snapshot().size());
+    store.failWrite=false;
+    VoicePlaybackReceiptQueue reopened=new VoicePlaybackReceiptQueue(128,store);
+    assertTrue(reopened.isAvailable());
+    assertTrue(reopened.confirm("one",A,2));
+    assertTrue(reopened.snapshot().isEmpty());
+  }
+
+  @Test public void firstReceiptWriteFailureNeverBecomesAnAcceptedProof() {
+    Store store=new Store();store.failWrite=true;
+    VoicePlaybackReceiptQueue queue=new VoicePlaybackReceiptQueue(128,store);
+    assertFalse(queue.retain(target("one",A,2,5)));
+    assertFalse(queue.isAvailable());
+    assertTrue(queue.snapshot().isEmpty());
+    assertNull(store.data);
+  }
+
 }
