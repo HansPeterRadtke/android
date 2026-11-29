@@ -10,7 +10,7 @@ Each manual upload sends `begin_manual_utterance` with optional `manual_upload_i
 
 An existing persisted ID with a missing/mismatched digest is ambiguous: the app **refuses** to silently generate another operation identity, leaves the original recording available, and presents a manual-review state. Invalid server upload identity or a content collision similarly inhibits repeated automatic upload. Only the user’s separate Send after review can submit text to SWAAG. The upload ID never authorizes execution, and the client still requires a separately provisioned private WebSocket credential.
 
-The new server includes `manual_upload_id` with a final manual ASR acknowledgement and with its matching restored draft. The app refuses a returned ID that conflicts with the currently retained recording. A **nonempty** manual ID is also refused when that recording is no longer locally relevant, even if it matches a previously valid ID: a late reply on the still-open socket must not replace the next recording's draft. Non-manual ASR has no manual ID and is unaffected. Older installed servers that omit the ID keep the previous manual-review behavior, **without a claim of byte-identical retry protection**. An old client omitting the two request fields also continues using its legacy protocol. A stale WebSocket listener is still ignored via the existing generation fencing.
+The new server includes `manual_upload_id` with a final manual ASR acknowledgement and with its matching restored draft. The app refuses a returned ID that conflicts with the currently retained recording. A **nonempty** manual ID is also refused when that recording is no longer locally relevant, even if it matches a previously valid ID: a late reply on the still-open socket must not replace the next recording's draft. Non-manual ASR has no manual ID and is unaffected. The paired November 29 protocol now requires an explicit compatible receiver before uploading a saved manual recording. Older receivers that omit the capability or the exact ID/hash do not receive automatic or explicit manual PCM uploads from the new client; the saved recording remains local for review. The shared release string is not sufficient capability evidence. An old client omitting the two request fields also continues using its legacy protocol. A stale WebSocket listener is still ignored via the existing generation fencing.
 
 ## Important concurrency and effect boundaries
 
@@ -60,3 +60,23 @@ preserved; no physical device state or shared voice service was changed.
 The independent pure-Java `VoiceManualUploadIdentityTest` checks new random IDs, exact PCM SHA-256, stable reuse, malformed or mismatching retained identity, and stale server acknowledgement. The Android module’s offline Gradle unit/compile checks must also pass on a clean authoritative `origin/main` snapshot. All previous tests and source owned by the voicebutton/keyboard/Android workers in the separate dirty Nitro checkout are preserved and excluded from staging.
 
 No source-only test proves that the Blackview XPLORE 1 has installed this SWAAG Android03 app or that its microphone and speaker work. As of this date, the Blackview has a different project’s app, and one earlier credential-free Android03 APK installation **failed** without a reliable Android installer error. The denied/uncertain install is not repeated or evaded by this work. Production remains the previously pinned installed Jetson WebSocket source with `ready=false` due to the missing Thor turn classifier. Real release must first reconcile the client/server versions, inspect concurrent repository work, obtain an authorized safe install/update path, and verify the full physical recording/transcription/editor/Send/playback/reconnect experience without executing any real external command.
+
+## Negotiated recording retry, November 29
+
+The paired server announces integer `manual_upload_protocol: 1` in its
+authenticated hello and emits `manual_upload_ready` for that same connection
+generation only after history and any pending review draft are restored.
+The client waits for both before sending any manual PCM, even for a new
+explicit request. An old server continues to support its existing clients;
+the new client retains local audio rather than sending to a receiver without
+the capability. This intentionally withholds manual upload on the currently
+older deployed receiver until the paired upgrade is separately accepted.
+
+A correlated final or restored draft includes both upload ID and original PCM
+SHA-256. An unrelated typed receipt cannot clear saved audio. Duplicate
+negotiated uploads are drained and verified before a final receipt, so an early
+ACK cannot stop the client's end marker. Rejected uploads fence late binary
+frames. This is completed-draft retry protection, not speaker authentication
+or proof of deduplicated in-flight model inference. Legacy clients retain their
+existing early acknowledgement sequence. Physical phone and installed server
+acceptance remain separate.

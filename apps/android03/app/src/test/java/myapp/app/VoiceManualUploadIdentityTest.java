@@ -60,25 +60,59 @@ public final class VoiceManualUploadIdentityTest {
     }
   }
 
-  @Test public void staleManualServerFinalDoesNotAcknowledgeDifferentAudio() {
-    assertTrue(VoiceManualUploadIdentity.matchesServerFinalId(SAMPLE_ID,SAMPLE_ID,true));
-    assertFalse(VoiceManualUploadIdentity.matchesServerFinalId(SAMPLE_ID,
-        "fedcba9876543210fedcba9876543210",true));
-    assertFalse(VoiceManualUploadIdentity.matchesServerFinalId("",SAMPLE_ID,true));
-    assertTrue(VoiceManualUploadIdentity.matchesServerFinalId(SAMPLE_ID,"",true));
-    assertTrue(VoiceManualUploadIdentity.matchesServerFinalId(SAMPLE_ID,null,true));
-    assertFalse(VoiceManualUploadIdentity.matchesServerFinalId("",SAMPLE_ID,false));
+  @Test public void onlyExplicitMatchingSocketCapabilityAllowsUpload() {
+    assertTrue(VoiceManualUploadIdentity.supportsProtocol(1));
+    for (Object v : new Object[]{null, "1", 1.0, true, 0, 2})
+      assertFalse(VoiceManualUploadIdentity.supportsProtocol(v));
+    assertTrue(VoiceManualUploadIdentity.mayUpload(17,17,17,true));
+    assertFalse(VoiceManualUploadIdentity.mayUpload(17,17,-1,true));
+    assertFalse(VoiceManualUploadIdentity.mayUpload(18,17,17,true));
+    assertFalse(VoiceManualUploadIdentity.mayUpload(17,17,17,false));
+    assertFalse(VoiceManualUploadIdentity.mayUpload(-1,-1,-1,true));
   }
 
-  @Test public void lateManualAsrMustNotBecomeCurrentDraftAfterCaptureWasCleared() {
-    // Only manual recognition has a nonempty upload ID; automatic recognition
-    // carries no ID. A late manual reply from the same socket may arrive after
-    // the user clears/replaces a recording, even without reconnecting.
-    assertFalse(VoiceManualUploadIdentity.matchesServerFinalId("",SAMPLE_ID,false));
-    assertFalse(VoiceManualUploadIdentity.matchesServerFinalId(SAMPLE_ID,SAMPLE_ID,false));
-    assertFalse(VoiceManualUploadIdentity.matchesServerFinalId("",SAMPLE_ID,true));
-    assertTrue(VoiceManualUploadIdentity.matchesServerFinalId("","",false));
-    assertTrue(VoiceManualUploadIdentity.matchesServerFinalId("",null,false));
+  @Test public void manualFinalRequiresBothExactIdAndHash() {
+    String sha=VoiceManualUploadIdentity.sha256(ORIGINAL);
+    String wrong=VoiceManualUploadIdentity.sha256(CHANGED);
+    assertTrue(VoiceManualUploadIdentity.matchesServerFinalIdentity(SAMPLE_ID,sha,SAMPLE_ID,sha,true));
+    assertFalse(VoiceManualUploadIdentity.matchesServerFinalIdentity(SAMPLE_ID,sha,SAMPLE_ID,wrong,true));
+    assertFalse(VoiceManualUploadIdentity.matchesServerFinalIdentity(SAMPLE_ID,sha,SAMPLE_ID,"",true));
+    assertFalse(VoiceManualUploadIdentity.matchesServerFinalIdentity(SAMPLE_ID,sha,"","",true));
+    assertFalse(VoiceManualUploadIdentity.matchesServerFinalIdentity(SAMPLE_ID,sha,null,null,true));
+    assertFalse(VoiceManualUploadIdentity.matchesServerFinalIdentity(SAMPLE_ID,sha,
+        "fedcba9876543210fedcba9876543210",sha,true));
+    assertFalse(VoiceManualUploadIdentity.matchesServerFinalIdentity("",sha,SAMPLE_ID,sha,true));
+    assertFalse(VoiceManualUploadIdentity.matchesServerFinalIdentity("", "", "", "", true));
+  }
+
+  @Test public void brokenCurrentAcknowledgementStopsRetryButUnrelatedStaleIdDoesNot() {
+    assertTrue(VoiceManualUploadIdentity.rejectedFinalRequiresReview(SAMPLE_ID, ""));
+    assertTrue(VoiceManualUploadIdentity.rejectedFinalRequiresReview(SAMPLE_ID, null));
+    assertTrue(VoiceManualUploadIdentity.rejectedFinalRequiresReview(SAMPLE_ID, SAMPLE_ID));
+    assertFalse(VoiceManualUploadIdentity.rejectedFinalRequiresReview(SAMPLE_ID,
+        "fedcba9876543210fedcba9876543210"));
+  }
+
+  @Test public void staleManualAsrCannotReplaceLiveDraftAfterCaptureCleared() {
+    String sha=VoiceManualUploadIdentity.sha256(ORIGINAL);
+    assertFalse(VoiceManualUploadIdentity.matchesServerFinalIdentity(SAMPLE_ID,sha,SAMPLE_ID,sha,false));
+    assertFalse(VoiceManualUploadIdentity.matchesServerFinalIdentity("", "", SAMPLE_ID,sha,false));
+    assertFalse(VoiceManualUploadIdentity.matchesServerFinalIdentity("", "", "",sha,false));
+    assertTrue(VoiceManualUploadIdentity.matchesServerFinalIdentity("", "", "", "", false));
+    assertTrue(VoiceManualUploadIdentity.matchesServerFinalIdentity("", "", null,null,false));
+  }
+
+  @Test public void onlyMatchingSubmissionCanClearTheAcknowledgedRecording() {
+    assertTrue(VoiceManualUploadIdentity.mayClearAcknowledgedRecording(
+        "turn-old","turn-old",SAMPLE_ID,SAMPLE_ID,true,false));
+    assertFalse(VoiceManualUploadIdentity.mayClearAcknowledgedRecording(
+        "turn-old","typed-other",SAMPLE_ID,SAMPLE_ID,true,false));
+    assertFalse(VoiceManualUploadIdentity.mayClearAcknowledgedRecording(
+        "turn-old","turn-old",SAMPLE_ID,"",true,false));
+    assertFalse(VoiceManualUploadIdentity.mayClearAcknowledgedRecording(
+        "turn-old","turn-old",SAMPLE_ID,SAMPLE_ID,true,true));
+    assertFalse(VoiceManualUploadIdentity.mayClearAcknowledgedRecording(
+        "turn-old","turn-old",SAMPLE_ID,SAMPLE_ID,false,false));
   }
 
   @Test public void exactSha256VectorAndCanonicalFormat() {

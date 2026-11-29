@@ -47,20 +47,43 @@ final class VoiceManualUploadIdentity {
     return new String(hex);
   }
 
-  static boolean matchesServerFinalId(String storedId, String returnedId,
-      boolean currentManualRecordingRelevant) {
-    if (returnedId == null || returnedId.isEmpty()) {
-      // Ordinary automatic ASR and older receivers have no manual upload ID.
-      // Keep legacy behavior but do not claim correlated retry safety there.
-      return true;
-    }
-    // A nonempty ID is specifically a MANUAL recording acknowledgment.
-    // Reject it after that local recording has been cleared or replaced,
-    // even when the server reused the same WebSocket connection and echoed
-    // an ID that used to be valid. Otherwise a late final can replace a
-    // different current draft without a network reconnect.
-    return currentManualRecordingRelevant && validId(storedId)
-        && storedId.equals(returnedId);
+  static final int PROTOCOL = 1;
+
+  /** Explicit protocol only. A shared release string, boolean or string "1"
+   * is not evidence that the connected receiver supports durable retries. */
+  static boolean supportsProtocol(Object value) {
+    return value instanceof Integer && ((Integer) value) == PROTOCOL;
+  }
+
+  static boolean mayUpload(long currentGeneration, long helloGeneration,
+      long readyGeneration, boolean connectionOpen) {
+    return connectionOpen && currentGeneration >= 0
+        && currentGeneration == helloGeneration && currentGeneration == readyGeneration;
+  }
+
+  static boolean matchesServerFinalIdentity(String storedId, String storedSha,
+      String returnedId, String returnedSha, boolean currentManualRecordingRelevant) {
+    boolean unbound = (returnedId == null || returnedId.isEmpty())
+        && (returnedSha == null || returnedSha.isEmpty());
+    if (!currentManualRecordingRelevant) return unbound;
+    return validId(storedId) && validSha256(storedSha)
+        && storedId.equals(returnedId) && storedSha.equals(returnedSha);
+  }
+
+  // A broken acknowledgement for this upload is a review condition;
+  // an unrelated old ID is simply stale and must not cancel our retry.
+  static boolean rejectedFinalRequiresReview(String storedId, String returnedId) {
+    return returnedId == null || returnedId.isEmpty()
+        || (validId(storedId) && storedId.equals(returnedId));
+  }
+
+  static boolean mayClearAcknowledgedRecording(String acknowledgedTurn,
+      String submittedTurn, String acknowledgedId, String currentId,
+      boolean recordingAvailable, boolean captureOrUploadInFlight) {
+    return recordingAvailable && !captureOrUploadInFlight
+        && acknowledgedTurn != null && !acknowledgedTurn.isEmpty()
+        && acknowledgedTurn.equals(submittedTurn)
+        && validId(acknowledgedId) && acknowledgedId.equals(currentId);
   }
 
   static VoiceManualUploadIdentity resolve(String storedId, String storedSha256, byte[] pcm) {
