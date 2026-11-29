@@ -33,3 +33,30 @@ code 5, so later private package checks can identify the revised client
 without guessing from file timestamps. This is not evidence of an actual
 installation on the Blackview. The Android03 application is a distinct
 package and retains its own version.
+
+
+## Capture-mode state for cancelled manual recordings (version 0.6)
+
+The shared Android03 transport now explicitly includes
+`auto_transcribe = true/false` in the **authenticated** `client_state`, rather
+than leaving the server to guess whether the user has resumed continuous
+microphone capture after a cancelled manual recording. The state is emitted
+on the existing settings change and usual connection setup; no extra
+background capture is started, no microphone permission changes are made,
+and `auto_send`/speaker identity remain separately protected.
+
+The corresponding canonical Jetson server accepts a new manual recording as
+a capture restart, and accepts a **fresh explicit false-to-true**
+`auto_transcribe` transition as reauthorization to receive live microphone
+PCM after manual-capture cancellation. Repeated, missing or first-time `true`
+is not proof of a new user choice. This avoids stale manual PCM being treated
+as a new spontaneous utterance and avoids permanently suppressing microphone
+capture when the user deliberately returns to automatic transcription.
+
+The general Android03 app increments to version 1.6.1, code eight. The
+General Voice Agent (which shares that transport) increments to version 0.6,
+code six. These are distinct, privately verified source candidates; a
+successful debug APK build does **not** imply owner-Blackview installation.
+The Jetson production server has not been updated. Its old implementation
+may simply ignore the extra JSON field until coordinated rollout; this
+backward-compatible outbound field grants no extra authority.

@@ -1103,6 +1103,9 @@ public class MainActivity extends Activity {
       state.put("build", buildLabel());
       state.put("conversation", conversationId);
       state.put("auto_send", VoiceAutomationPolicy.effectiveAutoSend(autoTranscribe, autoSend));
+      // The server must distinguish a fresh OFF -> ON microphone decision
+      // from stale binary frames after a cancelled manual recording.
+      state.put("auto_transcribe", autoTranscribe);
       state.put("draft_claimed", userClaimedDraft);
       customizeVoiceClientState(state);
       socket.send(state.toString());
