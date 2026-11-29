@@ -439,10 +439,11 @@ final class VoicePcmPlayerView extends LinearLayout {
       final PlaybackTargetListener audibleReceipt = onComplete;
       final VoicePlaybackTarget receiptTarget = completedTarget;
       if (audibleReceipt != null && receiptTarget != null) {
-        handler.post(() -> {
-          // A new stream, manual stop or cancel fences stale callbacks.
-          if (serial == mine) audibleReceipt.onTarget(receiptTarget);
-        });
+        // The proof was captured only while this serial owned playback.
+        // Later stream replacement must not erase an already heard reply.
+        // MainActivity independently fences any UI change to the current
+        // stream and acknowledges only the captured immutable tuple.
+        handler.post(() -> audibleReceipt.onTarget(receiptTarget));
       }
       if (playbackFailed) {
         final long failedSerial = failureSerial;

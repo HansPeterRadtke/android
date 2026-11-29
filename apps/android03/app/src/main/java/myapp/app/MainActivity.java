@@ -134,15 +134,12 @@ public class MainActivity extends Activity {
   private final Object playbackStateLock = new Object();
   private VoicePlaybackTarget activePlaybackTarget;
   private volatile long playbackStopHelloGeneration = -1L;
-  // These are taken only from the authenticated server's audio start event.
-  // Never treat network EOF or AudioTrack.write as a playback receipt.
-  // Network callbacks and AudioTrack's UI-thread completion callback are
-  // different threads. Volatile gives cross-thread visibility; the actual
-  // server also validates the entire turn+stream+generation tuple atomically.
-  private volatile String liveAudioTurnId = "";
-  private volatile String liveAudioStreamId = "";
-  private volatile int liveAudioGeneration = -1;
-  private volatile boolean playbackReceiptAwaitingServerAck = false;
+  // Audible completion proofs are retained independently of the active
+  // stream. New playback, replay or stopping another stream cannot erase
+  // an already completed device playback proof.
+  private final VoicePlaybackReceiptQueue pendingPlaybackReceipts =
+      new VoicePlaybackReceiptQueue();
+  private volatile long playbackReceiptHelloGeneration = -1L;
   private MaterialButton startButton;
   private MaterialButton settingsButton;
   private MaterialButton diagnosticsButton;
@@ -885,6 +882,9 @@ public class MainActivity extends Activity {
         return;
       }
       if ("hello".equals(type)) {
+        playbackReceiptHelloGeneration =
+            obj.optLong("connection_generation", -1L) == listenerGeneration
+            ? listenerGeneration : -1L;
         playbackStopHelloGeneration =
             obj.optLong("connection_generation", -1L) == listenerGeneration
             && VoicePlaybackTarget.supportsStopProtocol(obj.opt("playback_stop_protocol"))
@@ -915,7 +915,7 @@ public class MainActivity extends Activity {
         // If the phone played the previous audio but the server's durable
         // receipt ACK was lost, send the SAME completion proof on reconnect.
         // The server deduplicates these using the exact stream identity.
-        sendPendingPlaybackReceipt();
+        sendPendingPlaybackReceipts();
         if (typedSendPending) runOnUiThread(() -> {
           if (connectionTracker.owns(listenerGeneration)
               && connectionTracker.isOpen() && typedSendPending)
@@ -942,14 +942,10 @@ public class MainActivity extends Activity {
         if (!"stopped".equals(obj.optString("status")))
           appendDiagnostic("Remote playback stop was not confirmed: " + obj.optString("status"));
       } else if ("playback_ack".equals(type)) {
-        if (playbackReceiptAwaitingServerAck
-            && VoicePlaybackReceiptPolicy.matches(
-                liveAudioTurnId,liveAudioStreamId,liveAudioGeneration,
-                obj.optString("turn_id",""),obj.optString("stream_id",""),
-                obj.optInt("generation",-1))) {
-          forgetCurrentPlaybackReceipt();
+        if (connectionTracker.owns(listenerGeneration)
+            && pendingPlaybackReceipts.confirm(obj.opt("turn_id"),
+                obj.opt("stream_id"), obj.opt("generation")))
           appendDiagnostic("Assistant playback receipt confirmed by server.");
-        }
       } else if ("history".equals(type)) {
         replaceConversationHistory(obj.optJSONArray("turns"), listenerGeneration);
       } else if ("state".equals(type)) {
@@ -2463,12 +2459,6 @@ public class MainActivity extends Activity {
       if (!connectionTracker.owns(listenerGeneration)) return;
       activePcmPlayer = player;
       activePlaybackTarget = target;
-      if (liveAssistant) {
-        liveAudioTurnId = target.turnId;
-        liveAudioStreamId = target.streamId;
-        liveAudioGeneration = target.generation;
-        playbackReceiptAwaitingServerAck = false;
-      }
       player.startStream(true, liveAssistant, liveAssistant, target);
     }
     if (liveAssistant) setForegroundMode(ForegroundMode.BUFFERING, null);
@@ -2513,24 +2503,22 @@ public class MainActivity extends Activity {
     if (!live) showListeningState();
   }
 
-  private void forgetCurrentPlaybackReceipt() {
-    synchronized (playbackStateLock) {
-      liveAudioTurnId = "";
-      liveAudioStreamId = "";
-      liveAudioGeneration = -1;
-      playbackReceiptAwaitingServerAck = false;
-    }
-  }
-
   private void ackAssistantPlayback(VoicePlaybackTarget target) {
-    // The player's actual completion callback carries the immutable identity.
-    synchronized (playbackStateLock) {
-      if (target == null || !target.matchesReceipt(
-          liveAudioTurnId, liveAudioStreamId, liveAudioGeneration)) return;
-      playbackReceiptAwaitingServerAck = true;
+    // The player captured this immutable target while its actual playback
+    // head had finished. It may be dispatched after another stream starts.
+    // Keep that proof, but never change the newer stream's UI state.
+    if (!pendingPlaybackReceipts.retain(target)) {
+      appendDiagnostic("Playback completion could not be retained; remote completion unconfirmed.");
+      runOnUiThread(() -> android.widget.Toast.makeText(this,
+          R.string.playback_receipt_not_retained, android.widget.Toast.LENGTH_SHORT).show());
+      return;
     }
-    showListeningState();
-    sendPendingPlaybackReceipt();
+    synchronized (playbackStateLock) {
+      if (activePlaybackTarget == target
+          && (foregroundMode == ForegroundMode.SPEAKING
+              || foregroundMode == ForegroundMode.BUFFERING)) showListeningState();
+    }
+    sendPendingPlaybackReceipts();
   }
 
   private void onPlaybackStopped(VoicePlaybackTarget target) {
@@ -2548,8 +2536,6 @@ public class MainActivity extends Activity {
       activePlaybackTarget = null;
       activePcmPlayer = null;
       if (stopPlayer && player != null) player.cancelStream();
-      if (target.matchesReceipt(liveAudioTurnId, liveAudioStreamId, liveAudioGeneration))
-        forgetCurrentPlaybackReceipt();
     }
     sendBoundPlaybackStop(target, reason);
     return true;
@@ -2591,35 +2577,32 @@ public class MainActivity extends Activity {
           R.string.playback_stop_local_only, android.widget.Toast.LENGTH_SHORT).show());
   }
 
-  private void sendPendingPlaybackReceipt() {
-    if (!playbackReceiptAwaitingServerAck || liveAudioTurnId.isEmpty()
-        || liveAudioStreamId.isEmpty() || liveAudioGeneration < 0) return;
+  private void sendPendingPlaybackReceipts() {
     WebSocket socket = webSocket;
-    if (socket == null || !connectionTracker.isOpen()) return;
-    try {
-      // Capture a single set of values for one WebSocket message. If a new
-      // stream races this callback, the server rejects mismatched identities.
-      String turnId = liveAudioTurnId;
-      String streamId = liveAudioStreamId;
-      int generation = liveAudioGeneration;
-      if (!VoicePlaybackReceiptPolicy.matches(turnId,streamId,generation,
-          liveAudioTurnId,liveAudioStreamId,liveAudioGeneration)) return;
-      JSONObject receipt = new JSONObject();
-      receipt.put("type", "playback_completed");
-      receipt.put("turn_id", turnId);
-      receipt.put("stream_id", streamId);
-      receipt.put("generation", generation);
-      if (!socket.send(receipt.toString())) {
-        appendDiagnostic("Playback completion could not be sent; retained for reconnect.");
+    long connection = connectionTracker.currentGeneration();
+    if (socket == null || !connectionTracker.isOpen()
+        || connection != playbackReceiptHelloGeneration) return;
+    for (VoicePlaybackTarget target : pendingPlaybackReceipts.snapshot()) {
+      try {
+        JSONObject receipt = new JSONObject();
+        receipt.put("type", "playback_completed");
+        receipt.put("turn_id", target.turnId);
+        receipt.put("stream_id", target.streamId);
+        receipt.put("generation", target.generation);
+        if (socket != webSocket || !connectionTracker.owns(connection)
+            || !connectionTracker.isOpen() || !socket.send(receipt.toString())) {
+          appendDiagnostic("Playback completion retained for reconnect.");
+          return;
+        }
+      } catch (Exception failure) {
+        appendDiagnostic("Playback completion retained for reconnect.");
+        return;
       }
-    } catch (Exception failure) {
-      appendDiagnostic("Playback completion receipt was retained for reconnect.");
     }
   }
 
   private void stopPlaybackLocal(String reason) {
     synchronized (playbackStateLock) {
-      forgetCurrentPlaybackReceipt();
       if (assistantPlayer != null) assistantPlayer.cancelStream();
       if (userPlayer != null && activePcmPlayer == userPlayer) userPlayer.cancelStream();
       activePcmPlayer = null;
