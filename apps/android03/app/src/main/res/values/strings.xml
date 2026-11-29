@@ -72,6 +72,11 @@
     <string name="voice_request_id_save_failed">Could not save the request safely. Nothing was sent; try again.</string>
     <string name="transcript_empty">Transcript cannot be empty.</string>
     <string name="server_error">The voice service reported an error.</string>
+    <string name="voice_speaker_review_required">The voice service cannot verify who was speaking. Check the transcript and press Send to confirm.</string>
+    <string name="voice_classifier_review_required">The voice service could not tell whether you finished speaking. Check the transcript and press Send when ready.</string>
+    <string name="voice_restored_review_required">This unsent message was restored after reconnecting. Check the transcript and press Send to confirm.</string>
+    <string name="voice_speech_send_reconnect">The message was not sent. Check the transcript and press Send after reconnecting.</string>
+    <string name="voice_speech_send_uncertain">The connection was interrupted during Send. Check the conversation and transcript before confirming again.</string>
     <string name="voice_auth_missing">This phone has no private voice connection key. Open Settings to set one up; nothing was sent.</string>
     <string name="voice_private_connection_title">Private voice connection</string>
     <string name="voice_private_connection_ready">A private connection key is stored on this phone. This does not identify who is speaking.</string>

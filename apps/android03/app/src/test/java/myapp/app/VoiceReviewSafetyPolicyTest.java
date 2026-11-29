@@ -1,0 +1,107 @@
+package myapp.app;
+
+import static org.junit.Assert.*;
+import org.junit.Test;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.charset.StandardCharsets;
+
+/** Source-backed offline checks, no device credentials or agent requests. */
+public class VoiceReviewSafetyPolicyTest {
+  @Test public void exactServerReasonsRemainManualReview() {
+    assertTrue(VoiceReviewSafetyPolicy.isUnverifiedSpeakerReason("speaker_identity_unverified"));
+    assertTrue(VoiceReviewSafetyPolicy.isUnavailableClassifierReason("turn_classifier_unavailable"));
+    for (String reason : new String[] {null, "", "manual_mode", "asr_verification_degraded",
+        "speaker_identity_unverified_extra", "turn_classifier_unavailable_extra"}) {
+      assertFalse(VoiceReviewSafetyPolicy.isUnverifiedSpeakerReason(reason));
+      assertFalse(VoiceReviewSafetyPolicy.isUnavailableClassifierReason(reason));
+    }
+  }
+
+  @Test public void restoredDraftEventsAndLatestIntentAreDistinguished() {
+    assertTrue(VoiceReviewSafetyPolicy.isRestoredDraftReason("restored_draft"));
+    assertFalse(VoiceReviewSafetyPolicy.isRestoredDraftReason("manual_mode"));
+    assertFalse(VoiceReviewSafetyPolicy.isRestoredDraftReason(null));
+    assertTrue(VoiceReviewSafetyPolicy.isRestorableDraft("draft", 0, 1));
+    assertTrue(VoiceReviewSafetyPolicy.isRestorableDraft("draft", 4, 5));
+    assertFalse(VoiceReviewSafetyPolicy.isRestorableDraft("draft", 0, 2));
+    assertFalse(VoiceReviewSafetyPolicy.isRestorableDraft("completed", 1, 2));
+    assertFalse(VoiceReviewSafetyPolicy.isRestorableDraft("draft", -1, 0));
+  }
+
+  @Test public void onlyUnsubmittedServerDraftCanCarryReviewFlag() {
+    assertTrue(VoiceReviewSafetyPolicy.isUnsubmittedReviewDraft("draft", true));
+    assertFalse(VoiceReviewSafetyPolicy.isUnsubmittedReviewDraft("draft", false));
+    assertFalse(VoiceReviewSafetyPolicy.isUnsubmittedReviewDraft("completed", true));
+    assertFalse(VoiceReviewSafetyPolicy.isUnsubmittedReviewDraft(null, true));
+  }
+
+  @Test public void restoredUnsentRecordingKeepsItsReplayIdentity() {
+    assertEquals("draft-a", VoiceReviewSafetyPolicy.reviewAudioTurn("draft-a", true, "older-a"));
+    assertEquals("older-a", VoiceReviewSafetyPolicy.reviewAudioTurn("draft-a", false, "older-a"));
+    assertEquals("older-a", VoiceReviewSafetyPolicy.reviewAudioTurn("", true, "older-a"));
+    assertEquals("", VoiceReviewSafetyPolicy.reviewAudioTurn(null, false, null));
+  }
+
+  private static String activitySource() throws Exception {
+    // The same tests run in Android03 AND the separate Voice Agent app,
+    // which compiles the shared Android03 Activity from its source set.
+    Path root = Paths.get("").toAbsolutePath();
+    while (root != null) {
+      Path source = root.resolve("apps/android03/app/src/main/java/myapp/app/MainActivity.java");
+      if (Files.isRegularFile(source)) {
+        return new String(Files.readAllBytes(source), StandardCharsets.UTF_8);
+      }
+      root = root.getParent();
+    }
+    throw new AssertionError("Canonical shared Activity source not found");
+  }
+
+  private static String method(String source, String name) {
+    int start = source.indexOf(name);
+    assertTrue("Missing " + name, start >= 0);
+    int end = source.indexOf("\n  private ", start + name.length());
+    assertTrue(end > start);
+    return source.substring(start, end);
+  }
+
+  @Test public void reconnectHistoryIsReadOnlyAndGenerationFenced() throws Exception {
+    String history = method(activitySource(), "private void replaceConversationHistory(");
+    assertFalse(history.contains("submitDraft("));
+    assertFalse(history.contains("sendAuthorizedDraft("));
+    assertTrue(history.contains("connectionTracker.owns(listenerGeneration)"));
+    assertTrue(history.contains("VoiceReviewSafetyPolicy.isUnsubmittedReviewDraft"));
+    assertTrue(history.contains("VoiceReviewSafetyPolicy.reviewAudioTurn"));
+    assertTrue(history.contains("VoiceReviewSafetyPolicy.isRestorableDraft"));
+    assertTrue(history.contains("voice_restored_review_required"));
+  }
+
+  @Test public void neitherMediaAckNorSettingsMayInvokeSend() throws Exception {
+    String code = activitySource();
+    // The only invocation of the explicit Send path is its UI click listener.
+    assertEquals(2, code.split("submitDraft\\(\\)", -1).length - 1);
+    String ws = method(code, "private void handleWsJson(");
+    assertTrue(ws.contains("voice_speaker_review_required"));
+    assertTrue(ws.contains("voice_classifier_review_required"));
+    assertTrue(ws.contains("VoiceReviewSafetyPolicy.isRestoredDraftReason"));
+    assertTrue(ws.contains("obj.optBoolean(\"restored\", false)"));
+    assertTrue(ws.contains("retryPersistedTypedDraft()"));
+    assertFalse(ws.contains("submitDraft("));
+  }
+
+  @Test public void reviewDetailsAreVisibleAndRetryCannotAllocateNewIdentity() throws Exception {
+    String code = activitySource();
+    String status = method(code, "private void setPrimaryStatus(");
+    assertTrue(status.contains("foregroundMode == ForegroundMode.REVIEW"));
+    String retry = method(code, "private void retryPersistedTypedDraft(");
+    assertTrue(retry.contains("VoiceTypedRequestPolicy.mayRetryAfterReconnect"));
+    assertTrue(retry.contains("sendAuthorizedDraft(socket, authorizedText, \"\", id)"));
+    assertFalse(retry.contains("persistTypedIdentity("));
+    assertFalse(retry.contains("UUID.randomUUID"));
+    assertFalse(retry.contains("submitDraft("));
+    String explicit = method(code, "private void submitDraft(");
+    assertTrue(explicit.indexOf("persistTypedIdentity(value)") <
+        explicit.indexOf("if (socket == null"));
+  }
+}

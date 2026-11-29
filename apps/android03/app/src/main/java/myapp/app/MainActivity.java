@@ -863,9 +863,7 @@ public class MainActivity extends Activity {
               || foregroundMode == ForegroundMode.RECONNECTING)) {
             setForegroundMode(ForegroundMode.LISTENING, null);
           }
-          if (autoSend && !pendingTurnId.isEmpty() && !draftEdit.getText().toString().trim().isEmpty()) {
-            submitDraft();
-          }
+          // Confirming microphone transport is not authorization to send a draft.
           updateTranscriptPanel();
         }
         return;
@@ -893,23 +891,15 @@ public class MainActivity extends Activity {
         // receipt ACK was lost, send the SAME completion proof on reconnect.
         // The server deduplicates these using the exact stream identity.
         sendPendingPlaybackReceipt();
-        if (typedSendPending && !draftEdit.getText().toString().trim().isEmpty()) {
-          String restoredDraft = draftEdit.getText().toString().trim();
-          if (VoiceTypedRequestPolicy.isValidId(pendingTypedRequestId)
-              && !VoiceTypedRequestPolicy.mayRetry(
-                  pendingTypedRequestId, pendingTypedText, restoredDraft)) {
-            // The old message may already have executed. New wording must
-            // require another explicit Send rather than a new auto-operation.
-            typedSendPending = false;
-            setForegroundMode(ForegroundMode.REVIEW,
-                getString(R.string.voice_retry_changed_draft));
-            updateTranscriptPanel();
-          } else {
-            submitDraft();
-          }
-        }
+        if (typedSendPending) runOnUiThread(() -> {
+          if (connectionTracker.owns(listenerGeneration)
+              && connectionTracker.isOpen() && typedSendPending)
+            retryPersistedTypedDraft();
+        });
         if (manualTranscribePending) transcribeManualRecording();
-        if (!running.get() && foregroundMode != ForegroundMode.THINKING && !manualTranscribePending) setForegroundMode(ForegroundMode.READY, getString(R.string.detail_ready_text));
+        if (!running.get() && foregroundMode != ForegroundMode.THINKING
+            && foregroundMode != ForegroundMode.REVIEW && !manualTranscribePending)
+          setForegroundMode(ForegroundMode.READY, getString(R.string.detail_ready_text));
       } else if ("playback_ack".equals(type)) {
         if (playbackReceiptAwaitingServerAck
             && VoicePlaybackReceiptPolicy.matches(
@@ -920,13 +910,20 @@ public class MainActivity extends Activity {
           appendDiagnostic("Assistant playback receipt confirmed by server.");
         }
       } else if ("history".equals(type)) {
-        replaceConversationHistory(obj.optJSONArray("turns"));
+        replaceConversationHistory(obj.optJSONArray("turns"), listenerGeneration);
       } else if ("state".equals(type)) {
         String state = obj.optString("state", "");
         if ("thinking".equals(state)) setForegroundMode(ForegroundMode.THINKING, null);
         else if ("awaiting_send".equals(state)) {
           pendingTurnId = obj.optString("turn_id", pendingTurnId);
-          setForegroundMode(ForegroundMode.REVIEW, null);
+          String reason = obj.optString("reason", "");
+          String explanation = VoiceReviewSafetyPolicy.isUnverifiedSpeakerReason(reason)
+              ? getString(R.string.voice_speaker_review_required)
+              : VoiceReviewSafetyPolicy.isUnavailableClassifierReason(reason)
+                  ? getString(R.string.voice_classifier_review_required)
+                  : VoiceReviewSafetyPolicy.isRestoredDraftReason(reason)
+                      ? getString(R.string.voice_restored_review_required) : null;
+          setForegroundMode(ForegroundMode.REVIEW, explanation);
           updateTranscriptPanel();
         } else if ("listening".equals(state)) {
           if (pendingTurnId.isEmpty()) showListeningState();
@@ -960,7 +957,9 @@ public class MainActivity extends Activity {
           }
           if (!userClaimedDraft) setDraftText(heard, true);
           updateReplayRow();
-          if (!autoSend) setForegroundMode(ForegroundMode.REVIEW, null);
+          boolean restored = obj.optBoolean("restored", false);
+          if (!autoSend || restored) setForegroundMode(ForegroundMode.REVIEW,
+              restored ? getString(R.string.voice_restored_review_required) : null);
           updateTranscriptPanel();
         }
       } else if ("turn".equals(type) && "submitted".equals(event)) {
@@ -1520,7 +1519,7 @@ public class MainActivity extends Activity {
       historyPrefs.edit().putBoolean(AUTO_SEND_PREF_KEY, autoSend).apply();
       sendClientState();
       updateTranscriptPanel();
-      if (autoSend && !pendingTurnId.isEmpty() && !draftEdit.getText().toString().trim().isEmpty()) submitDraft();
+      // A preference change cannot authorize an already retained draft.
     });
     saveVocab.setOnClickListener(v -> {
       setVocabularyFromText(vocabEdit.getText() == null ? "" : vocabEdit.getText().toString(), true);
@@ -1769,63 +1768,65 @@ public class MainActivity extends Activity {
     }
   }
 
-  private void submitDraft() {
-    String value = draftEdit.getText().toString().trim();
-    if (value.isEmpty()) {
-      setForegroundMode(ForegroundMode.REVIEW, getString(R.string.transcript_empty));
-      return;
-    }
-    // A typed Send is explicit human intent, but no usable credential means
-    // there is nowhere authorized to send it. Never arm a phantom retry,
-    // disable the composer, or claim to be connecting forever. The draft and
-    // any older durable typed request ID remain intact for a trusted build.
-    if (!VoiceCredentialVault.configured(this)) {
+  private boolean persistTypedIdentity(String value) {
+    if (VoiceTypedRequestPolicy.mayRetry(pendingTypedRequestId, pendingTypedText, value))
+      return true;
+    String nextRequestId = java.util.UUID.randomUUID().toString().replace("-", "");
+    // Persist the exact explicit Send before either connecting or transmitting.
+    // A reconnect must never allocate a replacement identity for edited text.
+    boolean durable = historyPrefs.edit()
+        .putString(TYPED_REQUEST_PREF_KEY, nextRequestId)
+        .putString(TYPED_TEXT_PREF_KEY, value)
+        .commit();
+    if (!durable) {
       typedSendPending = false;
-      connectionWanted.set(false);
-      captureStartPending = false;
-      setForegroundMode(ForegroundMode.UNAVAILABLE, getString(R.string.voice_auth_missing));
-      appendDiagnostic("Typed message kept locally; no service credential, no send attempted.");
+      setForegroundMode(ForegroundMode.REVIEW,
+          getString(R.string.voice_request_id_save_failed));
+      appendDiagnostic("Typed request could not be saved; no message sent.");
+      updateTranscriptPanel();
+      return false;
+    }
+    pendingTypedRequestId = nextRequestId;
+    pendingTypedText = value;
+    return true;
+  }
+
+  private void retryPersistedTypedDraft() {
+    String id = pendingTypedRequestId;
+    String authorizedText = pendingTypedText;
+    String currentDraft = draftEdit.getText().toString();
+    if (!VoiceTypedRequestPolicy.mayRetryAfterReconnect(
+        pendingTurnId, id, authorizedText, currentDraft)) {
+      typedSendPending = false;
+      setForegroundMode(ForegroundMode.REVIEW,
+          getString(R.string.voice_retry_changed_draft));
       updateTranscriptPanel();
       return;
     }
     WebSocket socket = webSocket;
-    if (socket == null || !connectionTracker.isOpen() || !serverHelloReady) {
-      typedSendPending = true;
-      connectionWanted.set(true);
-      setForegroundMode(ForegroundMode.CONNECTING, getString(R.string.detail_connecting));
-      if (hasUsableNetwork()) connectWebSocket();
-      else updateServiceHealth();
+    if (socket == null || !connectionTracker.isOpen() || !serverHelloReady
+        || !VoiceCredentialVault.configured(this)) {
+      // Keep the exact durable operation; no new identity is allocated here.
       return;
     }
+    // A retry cannot route through the generic explicit Send handler,
+    // which may choose a speech turn.
+    sendAuthorizedDraft(socket, authorizedText, "", id);
+  }
+
+  private void sendAuthorizedDraft(WebSocket socket, String value,
+      String speechTurn, String typedId) {
+    boolean typed = speechTurn.isEmpty();
     try {
       JSONObject obj = new JSONObject();
-      if (!pendingTurnId.isEmpty()) {
-        obj.put("type", "submit");
-        obj.put("turn_id", pendingTurnId);
-      } else {
+      if (typed) {
+        if (!VoiceTypedRequestPolicy.isValidId(typedId))
+          throw new IllegalStateException("Missing durable typed request identity");
         obj.put("type", "text_turn");
-        if (!VoiceTypedRequestPolicy.mayRetry(
-            pendingTypedRequestId, pendingTypedText, value)) {
-          String nextRequestId = java.util.UUID.randomUUID().toString().replace("-", "");
-          // Durably persist the operation ID BEFORE queuing it on the socket.
-          // SharedPreferences.apply() could be lost after the server acts and
-          // before the phone process dies, causing duplicate user commands.
-          boolean durable = historyPrefs.edit()
-              .putString(TYPED_REQUEST_PREF_KEY, nextRequestId)
-              .putString(TYPED_TEXT_PREF_KEY, value)
-              .commit();
-          if (!durable) {
-            typedSendPending = false;
-            setForegroundMode(ForegroundMode.REVIEW,
-                getString(R.string.voice_request_id_save_failed));
-            appendDiagnostic("Typed request could not be saved; no message sent.");
-            updateTranscriptPanel();
-            return;
-          }
-          pendingTypedRequestId = nextRequestId;
-          pendingTypedText = value;
-        }
-        obj.put("client_request_id", pendingTypedRequestId);
+        obj.put("client_request_id", typedId);
+      } else {
+        obj.put("type", "submit");
+        obj.put("turn_id", speechTurn);
       }
       obj.put("text", value);
       if (!socket.send(obj.toString())) throw new IOException("WebSocket send rejected");
@@ -1833,10 +1834,50 @@ public class MainActivity extends Activity {
       sendDraftButton.setEnabled(false);
       setPrimaryStatus(getString(R.string.sending_transcript), getString(R.string.detail_thinking));
     } catch (Exception failure) {
-      typedSendPending = true;
+      typedSendPending = typed && VoiceTypedRequestPolicy.isValidId(typedId);
       appendDiagnostic("Submit failed: " + failure.getClass().getSimpleName());
-      setForegroundMode(ForegroundMode.RECONNECTING, getString(R.string.not_connected_action));
+      setForegroundMode(typed ? ForegroundMode.RECONNECTING : ForegroundMode.REVIEW,
+          getString(typed ? R.string.not_connected_action : R.string.voice_speech_send_uncertain));
+      updateTranscriptPanel();
     }
+  }
+
+  private void submitDraft() {
+    String value = draftEdit.getText().toString().trim();
+    if (value.isEmpty()) {
+      setForegroundMode(ForegroundMode.REVIEW, getString(R.string.transcript_empty));
+      return;
+    }
+    // Only the explicit Send button enters this path. A missing credential
+    // cannot arm an automatic request or create a misleading pending state.
+    if (!VoiceCredentialVault.configured(this)) {
+      typedSendPending = false;
+      connectionWanted.set(false);
+      captureStartPending = false;
+      setForegroundMode(ForegroundMode.UNAVAILABLE, getString(R.string.voice_auth_missing));
+      appendDiagnostic("Message kept locally; no service credential, no send attempted.");
+      updateTranscriptPanel();
+      return;
+    }
+    String speechTurn = pendingTurnId;
+    boolean typed = speechTurn.isEmpty();
+    if (typed && !persistTypedIdentity(value)) return;
+    String typedId = typed ? pendingTypedRequestId : "";
+    WebSocket socket = webSocket;
+    if (socket == null || !connectionTracker.isOpen() || !serverHelloReady) {
+      // An explicitly sent typed request has a durable exact identity. A
+      // speech draft instead remains for manual review on reconnect; never
+      // reinterpret its content as a new typed operation.
+      typedSendPending = typed;
+      connectionWanted.set(true);
+      setForegroundMode(typed ? ForegroundMode.CONNECTING : ForegroundMode.REVIEW,
+          getString(typed ? R.string.detail_connecting : R.string.voice_speech_send_reconnect));
+      if (hasUsableNetwork()) connectWebSocket();
+      else updateServiceHealth();
+      updateTranscriptPanel();
+      return;
+    }
+    sendAuthorizedDraft(socket, value, speechTurn, typedId);
   }
 
   private void loadLocalVocabulary() {
@@ -2656,6 +2697,7 @@ public class MainActivity extends Activity {
           || foregroundMode == ForegroundMode.RECONNECTING
           || foregroundMode == ForegroundMode.UNAVAILABLE
           || foregroundMode == ForegroundMode.PERMISSION
+          || foregroundMode == ForegroundMode.REVIEW
           || foregroundMode == ForegroundMode.MICROPHONE_ERROR
           || foregroundMode == ForegroundMode.AUDIO_OUTPUT_ERROR;
       statusView.setText(title);
@@ -2707,14 +2749,16 @@ public class MainActivity extends Activity {
     renderConversationText();
   }
 
-  private void replaceConversationHistory(JSONArray turns) {
+  private void replaceConversationHistory(JSONArray turns, long listenerGeneration) {
     StringBuilder rendered = new StringBuilder();
     String lastUser = "";
     String lastAssistant = "";
     String draftTurn = "";
     String draftText = "";
-    boolean userAudio = false;
-    boolean assistantAudio = false;
+    boolean draftRequiresReview = false;
+    boolean draftUserAudio = false;
+    String userAudioTurn = "";
+    String assistantAudioTurn = "";
     if (turns != null) {
       for (int i = 0; i < turns.length(); i++) {
         JSONObject turn = turns.optJSONObject(i);
@@ -2724,8 +2768,15 @@ public class MainActivity extends Activity {
         String assistant = turn.optString("assistant", "").trim();
         String status = turn.optString("status", "");
         if ("draft".equals(status)) {
-          draftTurn = turnId;
-          draftText = turn.optString("recognized_text", user).trim();
+          // Match the server: only the latest conversational intent may
+          // be restored. An older draft superseded by a later turn is history.
+          if (VoiceReviewSafetyPolicy.isRestorableDraft(status, i, turns.length())) {
+            draftTurn = turnId;
+            draftText = turn.optString("recognized_text", user).trim();
+            draftRequiresReview = VoiceReviewSafetyPolicy.isUnsubmittedReviewDraft(
+                status, turn.optBoolean("requires_review", false));
+            draftUserAudio = turn.optBoolean("has_user_audio", false);
+          }
           continue;
         }
         if (!user.isEmpty()) {
@@ -2737,12 +2788,10 @@ public class MainActivity extends Activity {
           lastAssistant = turnId;
         }
         if (turn.optBoolean("has_user_audio", false)) {
-          latestUserTurnId = turnId;
-          userAudio = true;
+          userAudioTurn = turnId;
         }
         if (turn.optBoolean("has_assistant_audio", false)) {
-          latestAssistantTurnId = turnId;
-          assistantAudio = true;
+          assistantAudioTurn = turnId;
         }
       }
     }
@@ -2753,14 +2802,20 @@ public class MainActivity extends Activity {
     String finalLastAssistant = lastAssistant;
     String finalDraftTurn = draftTurn;
     String finalDraftText = draftText;
-    boolean finalUserAudio = userAudio;
-    boolean finalAssistantAudio = assistantAudio;
+    boolean finalDraftRequiresReview = draftRequiresReview;
+    String finalUserAudioTurn = VoiceReviewSafetyPolicy.reviewAudioTurn(
+        draftTurn, draftUserAudio, userAudioTurn);
+    String finalAssistantAudioTurn = assistantAudioTurn;
     runOnUiThread(() -> {
+      // A history message can already be queued when its socket is replaced.
+      if (!connectionTracker.owns(listenerGeneration) || !connectionTracker.isOpen()) return;
       conversationTextModel.replaceHistory(finalRendered, finalLastUser, finalLastAssistant);
       String priorSpeechTurn = pendingTurnId;
       pendingTurnId = finalDraftTurn;
-      replayUserAvailable = finalUserAudio;
-      replayAssistantAvailable = finalAssistantAudio;
+      latestUserTurnId = finalUserAudioTurn;
+      latestAssistantTurnId = finalAssistantAudioTurn;
+      replayUserAvailable = !finalUserAudioTurn.isEmpty();
+      replayAssistantAvailable = !finalAssistantAudioTurn.isEmpty();
       if (!finalDraftTurn.isEmpty()) {
         speechDraftVisible = true;
         if (userClaimedDraft && !priorSpeechTurn.isEmpty()
@@ -2780,6 +2835,8 @@ public class MainActivity extends Activity {
         }
         conversationTextModel.setLiveUser(finalDraftTurn,
             userClaimedDraft ? draftEdit.getText().toString().trim() : finalDraftText);
+        setForegroundMode(ForegroundMode.REVIEW, finalDraftRequiresReview
+            ? getString(R.string.voice_restored_review_required) : null);
       } else {
         // An edited speech partial can exist even before the server has a
         // final turn ID; keep that human text instead of replacing it.
@@ -2799,9 +2856,7 @@ public class MainActivity extends Activity {
       persistAndRenderConversation();
       updateTranscriptPanel();
       updateReplayRow();
-      if (autoSend && !pendingTurnId.isEmpty() && !draftEdit.getText().toString().trim().isEmpty()) {
-        submitDraft();
-      }
+      // History restores state only. It never grants new Send authority.
     });
   }
 

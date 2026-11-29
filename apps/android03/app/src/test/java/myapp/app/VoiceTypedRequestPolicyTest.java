@@ -51,4 +51,12 @@ public class VoiceTypedRequestPolicyTest {
         "turn-client-" + id, ""));
     assertFalse(VoiceTypedRequestPolicy.isValidId("not-uuid"));
   }
+  @Test public void reconnectNeverReinterpretsSpeechOrUnboundTextAsTypedConsent() {
+    assertTrue(VoiceTypedRequestPolicy.mayRetryAfterReconnect("", id, "Hello", "  Hello "));
+    assertFalse(VoiceTypedRequestPolicy.mayRetryAfterReconnect("draft-a", id, "Hello", "Hello"));
+    assertFalse(VoiceTypedRequestPolicy.mayRetryAfterReconnect(null, id, "Hello", "Hello"));
+    assertFalse(VoiceTypedRequestPolicy.mayRetryAfterReconnect("", "", "Hello", "Hello"));
+    assertFalse(VoiceTypedRequestPolicy.mayRetryAfterReconnect("", id, "Hello", "Different"));
+    assertFalse(VoiceTypedRequestPolicy.mayRetryAfterReconnect("", id, "", ""));
+  }
 }

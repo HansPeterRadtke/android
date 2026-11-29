@@ -38,11 +38,11 @@ Interaction rules:
 - Automatic transcription can be disabled. Automatic send can be disabled and is impossible when automatic transcription is disabled.
 - Fully manual mode records locally until Stop, exposes the own-audio player, then allows Transcribe, edit, and Send.
 - Live transcription/manual-send mode continuously updates the current editor but never sends until Send.
-- Continuous mode transcribes and sends finalized turns automatically while preserving the editor and manual controls.
+- Continuous automatic submission remains a target, not a currently authorized behavior. The current client requires a trusted server-side per-turn owner-speaker decision before automatic sending; the existing checkbox cannot grant it. Media acknowledgement, preference changes and restored history cannot submit a draft. Unverified speaker or unavailable turn detection requires visible transcript review and explicit Send.
 - Partial transcription may update the current editor but never becomes agent input. Final verified text replaces partial text in place. User edits replace it in place. Only the retained submitted text enters history and correction learning.
 - Agent messages are not user-editable in normal mode.
 - Manual player Pause/Stop is immediate. Automatic barge-in requires semantic interruption intent; VAD/volume alone never cancels speech.
-- Reconnection preserves conversation and the current unsent message/recording. Stale sockets cannot mutate current UI state.
+- Reconnection preserves conversation and the current unsent message/recording. Stale sockets cannot mutate current UI state. A queued history callback is generation-fenced. Restored review drafts remain unsent and retain the server-provided recording replay identity. An explicitly requested typed send may retry only its exact durable request identity and text, never a speech draft or changed wording. An interrupted speech Send requires review rather than automatic retransmission.
 - A manually saved recording has one durable content-bound upload identity across a retry. Changed bytes, mismatched acknowledgements or conflicting identifiers must stop automatic resubmission and leave the recording available for explicit review. See [the paired manual-retry protocol](docs/manual-audio-identity-retry-2026-11-26.md). This protects only a compatible upgraded server, not the older installed receiver.
 
 Layout and hierarchy:

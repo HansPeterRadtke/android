@@ -13,6 +13,14 @@ final class VoiceTypedRequestPolicy {
         && priorText.equals(currentDraft.trim());
   }
 
+  /** A reconnect can retry only the same explicitly authorized typed request. */
+  static boolean mayRetryAfterReconnect(String speechTurnId, String pendingId,
+      String priorText, String currentDraft) {
+    return speechTurnId != null && speechTurnId.isEmpty()
+        && priorText != null && !priorText.trim().isEmpty()
+        && mayRetry(pendingId, priorText, currentDraft);
+  }
+
   static boolean matchesAck(String pendingId, String pendingText, String serverTurn,
       String serverText) {
     return isValidId(pendingId) && serverTurn != null
