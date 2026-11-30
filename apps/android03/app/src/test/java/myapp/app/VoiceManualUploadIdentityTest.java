@@ -122,4 +122,40 @@ public final class VoiceManualUploadIdentityTest {
     assertFalse(VoiceManualUploadIdentity.validId(""));
     assertFalse(VoiceManualUploadIdentity.validSha256("a"));
   }
+  @Test public void wholeRecordingCapabilityRequiresBothExactIntegerProtocols() {
+    assertTrue(VoiceManualUploadIdentity.supportsWholeRecordingProtocol(1,1));
+    for (Object bad:new Object[]{null,"1",1.0,true,0,2}) {
+      assertFalse(VoiceManualUploadIdentity.supportsWholeRecordingProtocol(1,bad));
+      assertFalse(VoiceManualUploadIdentity.supportsWholeRecordingProtocol(bad,1));
+    }
+  }
+
+  @Test public void oldPartialReceiptCannotAcknowledgeMatchingRecording() {
+    String sha=VoiceManualUploadIdentity.sha256(ORIGINAL);
+    assertTrue(VoiceManualUploadIdentity.matchesServerFinalIdentity(SAMPLE_ID,sha,SAMPLE_ID,sha,true));
+    for (Object bad:new Object[]{null,false,"true",1}) {
+      assertFalse(VoiceManualUploadIdentity.matchesWholeRecordingFinal(
+          SAMPLE_ID,sha,SAMPLE_ID,sha,true,bad,"turn-current"));
+    }
+    assertTrue(VoiceManualUploadIdentity.matchesWholeRecordingFinal(
+        SAMPLE_ID,sha,SAMPLE_ID,sha,true,true,"turn-current"));
+    assertFalse(VoiceManualUploadIdentity.matchesWholeRecordingFinal(
+        SAMPLE_ID,sha,SAMPLE_ID,sha,true,true,""));
+    assertFalse(VoiceManualUploadIdentity.matchesWholeRecordingFinal(
+        SAMPLE_ID,sha,SAMPLE_ID,sha,true,true,123));
+    assertFalse(VoiceManualUploadIdentity.matchesWholeRecordingFinal(
+        SAMPLE_ID,sha,SAMPLE_ID,VoiceManualUploadIdentity.sha256(CHANGED),true,true,"turn-current"));
+    assertTrue(VoiceManualUploadIdentity.matchesWholeRecordingFinal(
+        "","","","",false,null,"live-speech"));
+  }
+
+  @Test public void incompleteWholeRecordingErrorsAreExplicitReviewConditions() {
+    for (String error:new String[]{"manual_transcription_incomplete",
+        "manual_recording_storage_unavailable","manual_upload_completion_unverified"})
+      assertTrue(VoiceManualUploadIdentity.wholeRecordingFailure(error));
+    for (String error:new String[]{null,"","manual_upload_id_conflict",
+        "manual_transcription_incomplete_extra"})
+      assertFalse(VoiceManualUploadIdentity.wholeRecordingFailure(error));
+  }
+
 }

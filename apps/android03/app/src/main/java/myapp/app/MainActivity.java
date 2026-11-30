@@ -918,7 +918,8 @@ public class MainActivity extends Activity {
         if (manualUploadHelloGeneration != listenerGeneration
             || !VoiceConnectionTracker.matchesGeneration(
                 obj.opt("connection_generation"), listenerGeneration)
-            || !VoiceManualUploadIdentity.supportsProtocol(obj.opt("manual_upload_protocol"))) {
+            || !VoiceManualUploadIdentity.supportsWholeRecordingProtocol(
+                obj.opt("manual_upload_protocol"),obj.opt("manual_upload_completion_protocol"))) {
           if (manualTranscribePending) holdManualUploadForCompatibilityReview();
           return;
         }
@@ -993,10 +994,11 @@ public class MainActivity extends Activity {
           String serverUploadId = obj.optString("manual_upload_id", "");
           String serverUploadSha = obj.optString("manual_audio_sha256", "");
           boolean manualRelevant = manualRecordingRelevant();
-          if (!VoiceManualUploadIdentity.matchesServerFinalIdentity(
+          if (!VoiceManualUploadIdentity.matchesWholeRecordingFinal(
               historyPrefs.getString(MANUAL_UPLOAD_ID_PREF_KEY, ""),
               historyPrefs.getString(MANUAL_UPLOAD_SHA_PREF_KEY, ""),
-              serverUploadId, serverUploadSha, manualRelevant)) {
+              serverUploadId, serverUploadSha, manualRelevant,
+              obj.opt("manual_asr_complete"),obj.opt("turn_id"))) {
             appendDiagnostic("Unbound or stale manual transcription acknowledgement withheld.");
             // A missing identity is a protocol failure for the current upload,
             // not permission to retry or clear the original recording.
@@ -1113,6 +1115,27 @@ public class MainActivity extends Activity {
       } else if ("error".equals(type)) {
         String stage = obj.optString("stage", "");
         String message = obj.optString("message", "");
+        if ("upload".equals(stage) && VoiceManualUploadIdentity.wholeRecordingFailure(message)) {
+          if (!manualRecordingRelevant() || !VoiceManualUploadIdentity.matchesServerFinalIdentity(
+              historyPrefs.getString(MANUAL_UPLOAD_ID_PREF_KEY, ""),
+              historyPrefs.getString(MANUAL_UPLOAD_SHA_PREF_KEY, ""),
+              obj.optString("manual_upload_id", ""),obj.optString("manual_audio_sha256", ""),true)) {
+            return; // A stale or unbound failure cannot cancel a different upload.
+          }
+          manualTranscribePending = false;
+          if (pendingTurnId.equals(manualAcknowledgedTurnId)) pendingTurnId = "";
+          manualAcknowledgedTurnId = "";
+          manualAcknowledgedUploadId = "";
+          // Keep the exact local PCM and persisted identity. Explicit retry
+          // can reuse it; a failed chunk is not a completion or a new intent.
+          setForegroundMode(ForegroundMode.REVIEW,
+              getString("manual_upload_completion_unverified".equals(message)
+                  ? R.string.voice_manual_completion_unverified
+                  : R.string.voice_manual_transcription_incomplete));
+          appendDiagnostic("Whole recording not confirmed: " + message);
+          updateTranscriptPanel();
+          return;
+        }
         if ("upload".equals(stage) && ("manual_upload_id_conflict".equals(message)
             || "manual_upload_identity_invalid".equals(message)
             || "manual_audio_hash_mismatch".equals(message)
@@ -1159,7 +1182,8 @@ public class MainActivity extends Activity {
     playbackStopHelloGeneration = VoicePlaybackTarget.supportsStopProtocol(obj.opt("playback_stop_protocol"))
         ? listenerGeneration : -1L;
     manualUploadReadyGeneration = -1L;
-    manualUploadHelloGeneration = VoiceManualUploadIdentity.supportsProtocol(obj.opt("manual_upload_protocol"))
+    manualUploadHelloGeneration = VoiceManualUploadIdentity.supportsWholeRecordingProtocol(
+        obj.opt("manual_upload_protocol"),obj.opt("manual_upload_completion_protocol"))
         ? listenerGeneration : -1L;
     serverVersion = obj.optString("version", "");
     serverAsr = obj.optString("asr", "");
@@ -2310,6 +2334,7 @@ public class MainActivity extends Activity {
         begin.put("manual_upload_id", identity.id);
         begin.put("manual_audio_sha256", identity.pcmSha256);
         begin.put("manual_upload_protocol", VoiceManualUploadIdentity.PROTOCOL);
+        begin.put("manual_upload_completion_protocol", VoiceManualUploadIdentity.COMPLETION_PROTOCOL);
         if (socket != webSocket || !manualUploadReady(uploadGeneration) || !manualTranscribePending)
           throw new IOException("Manual upload canceled before start");
         if (!socket.send(begin.toString())) throw new IOException("Manual upload start rejected");
@@ -3048,10 +3073,11 @@ public class MainActivity extends Activity {
           // Match the server: only the latest conversational intent may
           // be restored. An older draft superseded by a later turn is history.
           if (VoiceReviewSafetyPolicy.isRestorableDraft(status, i, turns.length())
-              && (!manualRecordingRelevant() || VoiceManualUploadIdentity.matchesServerFinalIdentity(
+              && (!manualRecordingRelevant() || VoiceManualUploadIdentity.matchesWholeRecordingFinal(
                   historyPrefs.getString(MANUAL_UPLOAD_ID_PREF_KEY, ""),
                   historyPrefs.getString(MANUAL_UPLOAD_SHA_PREF_KEY, ""),
-                  turn.optString("manual_upload_id", ""), turn.optString("manual_audio_sha256", ""), true))) {
+                  turn.optString("manual_upload_id", ""), turn.optString("manual_audio_sha256", ""), true,
+                  turn.opt("manual_asr_complete"),turn.opt("turn_id")))) {
             draftTurn = turnId;
             draftText = turn.optString("recognized_text", user).trim();
             draftRequiresReview = VoiceReviewSafetyPolicy.isUnsubmittedReviewDraft(

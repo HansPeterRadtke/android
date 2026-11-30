@@ -118,4 +118,28 @@ public class VoiceReviewSafetyPolicyTest {
     assertTrue(explicit.indexOf("persistTypedIdentity(value)") <
         explicit.indexOf("if (socket == null"));
   }
+  @Test public void wholeRecordingReviewRequiresProofAndNeverSends() throws Exception {
+    String code=activitySource();
+    String hello=method(code,"private void acceptServerHello(");
+    String ws=method(code,"private void handleWsJson(");
+    String history=method(code,"private void replaceConversationHistory(");
+    String upload=method(code,"private void transcribeManualRecording(");
+    assertTrue(hello.contains("supportsWholeRecordingProtocol("));
+    assertTrue(ws.contains("supportsWholeRecordingProtocol("));
+    assertTrue(ws.contains("matchesWholeRecordingFinal("));
+    assertTrue(history.contains("matchesWholeRecordingFinal("));
+    assertTrue(upload.contains("VoiceManualUploadIdentity.COMPLETION_PROTOCOL"));
+    int start=ws.indexOf("VoiceManualUploadIdentity.wholeRecordingFailure(message)");
+    int end=ws.indexOf("manual_upload_id_conflict",start);
+    assertTrue(start>=0 && end>start);
+    String failure=ws.substring(start,end);
+    assertTrue(failure.contains("matchesServerFinalIdentity("));
+    assertTrue(failure.contains("manualTranscribePending = false"));
+    assertTrue(failure.contains("ForegroundMode.REVIEW"));
+    assertFalse(failure.contains("sendAuthorizedDraft("));
+    assertFalse(failure.contains("submitDraft("));
+    assertFalse(failure.contains("clearManualRecording("));
+    assertFalse(failure.contains("durableManualUploadIdentity("));
+  }
+
 }

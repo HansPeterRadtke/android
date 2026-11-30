@@ -48,11 +48,33 @@ final class VoiceManualUploadIdentity {
   }
 
   static final int PROTOCOL = 1;
+  static final int COMPLETION_PROTOCOL = 1;
 
   /** Explicit protocol only. A shared release string, boolean or string "1"
    * is not evidence that the connected receiver supports durable retries. */
   static boolean supportsProtocol(Object value) {
     return value instanceof Integer && ((Integer) value) == PROTOCOL;
+  }
+
+  static boolean supportsWholeRecordingProtocol(Object upload, Object completion) {
+    return supportsProtocol(upload)
+        && completion instanceof Integer && ((Integer)completion) == COMPLETION_PROTOCOL;
+  }
+
+  // Only a current full-recording proof may acknowledge retained manual PCM.
+  // Matching ID/hash alone was also present on older partial-chunk receipts.
+  static boolean matchesWholeRecordingFinal(String storedId, String storedSha,
+      String returnedId, String returnedSha, boolean manualRelevant,
+      Object complete, Object turnId) {
+    return matchesServerFinalIdentity(storedId,storedSha,returnedId,returnedSha,manualRelevant)
+        && (!manualRelevant || (Boolean.TRUE.equals(complete)
+            && turnId instanceof String && !((String)turnId).trim().isEmpty()));
+  }
+
+  static boolean wholeRecordingFailure(String message) {
+    return "manual_transcription_incomplete".equals(message)
+        || "manual_recording_storage_unavailable".equals(message)
+        || "manual_upload_completion_unverified".equals(message);
   }
 
   static boolean mayUpload(long currentGeneration, long helloGeneration,

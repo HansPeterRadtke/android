@@ -148,7 +148,9 @@
     <string name="player_available_value">Available\n%1$s</string>
     <string name="recording_ready">Recording ready. Replay it, transcribe it, or record again.</string>
     <string name="recording_limit">Recording stopped at the local safety limit.</string>
-    <string name="voice_manual_upload_incompatible">This voice server cannot confirm safe recording retries. Your saved recording is retained; update the server before transcribing it.</string>
+    <string name="voice_manual_upload_incompatible">This voice server cannot confirm whole-recording transcription. Your saved recording is retained; update the server before transcribing it.</string>
+    <string name="voice_manual_completion_unverified">An earlier transcription has no whole-recording confirmation. Your recording is retained for review.</string>
+    <string name="voice_manual_transcription_incomplete">The full recording could not be transcribed. Your saved recording is retained; review it or try transcription again.</string>
     <string name="voice_manual_upload_unbound">The server could not identify this recording. Your audio is retained; check the transcript before trying again.</string>
     <string name="transcribe_needs_connection">Connect to the local voice service before transcribing.</string>
 <string name="health_ready_word">ready</string>
