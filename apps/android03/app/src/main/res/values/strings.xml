@@ -149,6 +149,11 @@
     <string name="recording_ready">Recording ready. Replay it, transcribe it, or record again.</string>
     <string name="recording_limit">Recording stopped at the local safety limit.</string>
     <string name="voice_manual_upload_incompatible">This voice server cannot confirm whole-recording transcription. Your saved recording is retained; update the server before transcribing it.</string>
+    <string name="voice_manual_recovery_title">Recover complete transcription?</string>
+    <string name="voice_manual_recovery_button">Recover text</string>
+    <string name="voice_manual_recovery_confirm">Transcribe the exact saved recording again. The previous draft and audio are preserved. The new text remains unsent for your review.</string>
+    <string name="voice_manual_recovery_stale">This recovery confirmation is no longer current. Reconnect and check the saved recording again.</string>
+    <string name="voice_manual_recovery_send_withheld">Recover or edit the retained recording before sending a message.</string>
     <string name="voice_manual_completion_unverified">An earlier transcription has no whole-recording confirmation. Your recording is retained for review.</string>
     <string name="voice_manual_transcription_incomplete">The full recording could not be transcribed. Your saved recording is retained; review it or try transcription again.</string>
     <string name="voice_manual_upload_unbound">The server could not identify this recording. Your audio is retained; check the transcript before trying again.</string>

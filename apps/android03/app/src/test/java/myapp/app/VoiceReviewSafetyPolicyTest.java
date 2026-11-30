@@ -142,4 +142,35 @@ public class VoiceReviewSafetyPolicyTest {
     assertFalse(failure.contains("durableManualUploadIdentity("));
   }
 
+  @Test public void legacyRecoveryOnlyArmedByExplicitConfirmation() throws Exception {
+    String code=activitySource();
+    assertEquals(1,code.split(java.util.regex.Pattern.quote("manualRecoveryAuthorized = offer"),-1).length-1);
+    String click=method(code,"private void onExplicitTranscribeClick(");
+    assertTrue(click.contains("setPositiveButton(R.string.voice_manual_recovery_button"));
+    assertTrue(click.contains("mayConfirmManualRecovery(offer)"));
+    assertTrue(click.indexOf("setPositiveButton(")<click.indexOf("manualRecoveryAuthorized = offer"));
+    String upload=method(code,"private void transcribeManualRecording(");
+    assertTrue(upload.contains("manualRecoveryOffer != null && recovery != manualRecoveryOffer"));
+    assertTrue(upload.contains("recovery.matchesRecording(identity)"));
+    assertTrue(upload.contains("manual_recover_unverified_turn_id"));
+    assertFalse(upload.contains("submitDraft("));
+    assertFalse(click.contains("submitDraft("));
+  }
+
+  @Test public void recoveryNeverOverwritesUserEditOrAcceptsWrongOrigin() throws Exception {
+    String code=activitySource();
+    int edit=code.indexOf("if (!updatingDraftFromServer && manualRecoveryOffer != null)");
+    int ordinary=code.indexOf("VoiceDraftClaimPolicy.shouldClaim(",edit);
+    assertTrue(edit>=0 && ordinary>edit);
+    String protect=code.substring(edit,ordinary);
+    assertTrue(protect.contains("userClaimedDraft = true"));
+    assertTrue(protect.indexOf("userClaimedDraft = true")<protect.indexOf("clearManualRecoveryConsent()"));
+    assertTrue(protect.contains("sendControl(\"draft_claim\""));
+    String ws=method(code,"private void handleWsJson(");
+    assertTrue(ws.contains("recovery.turn.equals(obj.opt(\"manual_recovery_origin_turn_id\"))"));
+    String history=method(code,"private void replaceConversationHistory(");
+    assertTrue(history.contains("manualRecoveryAuthorized.turn.equals(turn.opt(\"manual_recovery_origin_turn_id\"))"));
+    assertTrue(history.contains("!priorSpeechTurn.equals(finalDraftRecoveryOrigin)"));
+  }
+
 }

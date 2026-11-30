@@ -158,4 +158,26 @@ public final class VoiceManualUploadIdentityTest {
       assertFalse(VoiceManualUploadIdentity.wholeRecordingFailure(error));
   }
 
+  @Test public void explicitRecoveryOfferRequiresExactIdentityAndCurrentCapability() {
+    String sha=VoiceManualUploadIdentity.sha256(ORIGINAL);
+    assertTrue(VoiceManualUploadIdentity.supportsRecoveryProtocol(1));
+    for (Object bad:new Object[]{null,true,"1",1.0,0,2})
+      assertFalse(VoiceManualUploadIdentity.supportsRecoveryProtocol(bad));
+    assertNull(VoiceManualUploadIdentity.RecoveryOffer.from(7,SAMPLE_ID,sha,SAMPLE_ID,sha,"turn-a",false));
+    assertNull(VoiceManualUploadIdentity.RecoveryOffer.from(7,SAMPLE_ID,sha,SAMPLE_ID,sha,"../turn",true));
+    assertNull(VoiceManualUploadIdentity.RecoveryOffer.from(7,SAMPLE_ID,sha,SAMPLE_ID,"bad","turn-a",true));
+    VoiceManualUploadIdentity.RecoveryOffer offer=VoiceManualUploadIdentity.RecoveryOffer.from(
+        7,SAMPLE_ID,sha,SAMPLE_ID,sha,"turn-a",true);
+    assertNotNull(offer);
+    assertTrue(offer.mayConfirm(offer,7,SAMPLE_ID,sha,true,true,true));
+    assertFalse(offer.mayConfirm(null,7,SAMPLE_ID,sha,true,true,true));
+    assertFalse(offer.mayConfirm(offer,8,SAMPLE_ID,sha,true,true,true));
+    assertFalse(offer.mayConfirm(offer,7,SAMPLE_ID,sha,false,true,true));
+    assertFalse(offer.mayConfirm(offer,7,SAMPLE_ID,sha,true,false,true));
+    assertFalse(offer.mayConfirm(offer,7,SAMPLE_ID,sha,true,true,false));
+    assertFalse(offer.mayConfirm(offer,7,"another",sha,true,true,true));
+    assertTrue(offer.matchesRecording(VoiceManualUploadIdentity.resolve(SAMPLE_ID,sha,ORIGINAL)));
+    assertFalse(offer.matchesRecording(VoiceManualUploadIdentity.resolve("","",ORIGINAL)));
+  }
+
 }

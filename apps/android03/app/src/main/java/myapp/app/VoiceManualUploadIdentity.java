@@ -49,6 +49,7 @@ final class VoiceManualUploadIdentity {
 
   static final int PROTOCOL = 1;
   static final int COMPLETION_PROTOCOL = 1;
+  static final int RECOVERY_PROTOCOL = 1;
 
   /** Explicit protocol only. A shared release string, boolean or string "1"
    * is not evidence that the connected receiver supports durable retries. */
@@ -69,6 +70,38 @@ final class VoiceManualUploadIdentity {
     return matchesServerFinalIdentity(storedId,storedSha,returnedId,returnedSha,manualRelevant)
         && (!manualRelevant || (Boolean.TRUE.equals(complete)
             && turnId instanceof String && !((String)turnId).trim().isEmpty()));
+  }
+
+  static boolean supportsRecoveryProtocol(Object value) {
+    return value instanceof Integer && ((Integer)value) == RECOVERY_PROTOCOL;
+  }
+
+  /** A server review condition is not consent to perform recovery. */
+  static final class RecoveryOffer {
+    final long generation;
+    final String id, sha, turn;
+    private RecoveryOffer(long generation, String id, String sha, String turn) {
+      this.generation=generation; this.id=id; this.sha=sha; this.turn=turn;
+    }
+    static RecoveryOffer from(long generation, String storedId, String storedSha,
+        String returnedId, String returnedSha, Object turn, boolean capability) {
+      if (!capability || generation<0 || !(turn instanceof String)
+          || !((String)turn).matches("[A-Za-z0-9_-]{1,128}")
+          || !matchesServerFinalIdentity(storedId,storedSha,returnedId,returnedSha,true)) return null;
+      return new RecoveryOffer(generation,storedId,storedSha,(String)turn);
+    }
+    boolean matches(long currentGeneration, String currentId, String currentSha) {
+      return generation==currentGeneration && id.equals(currentId) && sha.equals(currentSha);
+    }
+    boolean mayConfirm(RecoveryOffer current, long currentGeneration, String currentId,
+        String currentSha, boolean ready, boolean idle, boolean unedited) {
+      return this==current && matches(currentGeneration,currentId,currentSha)
+          && ready && idle && unedited;
+    }
+    boolean matchesRecording(VoiceManualUploadIdentity identity) {
+      return identity!=null && !identity.newlyCreated && id.equals(identity.id)
+          && sha.equals(identity.pcmSha256);
+    }
   }
 
   static boolean wholeRecordingFailure(String message) {
