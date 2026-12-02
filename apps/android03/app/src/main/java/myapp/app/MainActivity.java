@@ -1149,6 +1149,13 @@ public class MainActivity extends Activity {
       } else if ("error".equals(type)) {
         String stage = obj.optString("stage", "");
         String message = obj.optString("message", "");
+        if ("replay".equals(stage)) {
+          // A historical-media refusal is not an ASR, reply or connection
+          // failure. Keep the current player, foreground and draft intact.
+          showReplayNotice(VoiceReplayPolicy.errorNotice(message));
+          appendDiagnostic("Replay refused: " + message);
+          return;
+        }
         if ("upload".equals(stage) && VoiceManualUploadIdentity.wholeRecordingFailure(message)) {
           if (!manualRecordingRelevant() || !VoiceManualUploadIdentity.matchesServerFinalIdentity(
               historyPrefs.getString(MANUAL_UPLOAD_ID_PREF_KEY, ""),
@@ -2570,25 +2577,36 @@ public class MainActivity extends Activity {
     });
   }
 
+  private void showReplayNotice(int message) {
+    runOnUiThread(() -> {
+      if (!isDestroyed())
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
+    });
+  }
+
   private void requestReplay(String kind) {
     String turnId = "assistant".equals(kind) ? latestAssistantTurnId : latestUserTurnId;
     if (turnId.isEmpty()) {
-      setPrimaryStatus(foregroundTitle(), getString(
-          "assistant".equals(kind) ? R.string.no_answer_audio : R.string.no_user_audio));
+      showReplayNotice("assistant".equals(kind) ? R.string.no_answer_audio : R.string.no_user_audio);
       return;
     }
+    long generation = connectionTracker.currentGeneration();
     WebSocket socket = webSocket;
-    if (socket == null || !connectionTracker.isOpen()) {
-      setForegroundMode(ForegroundMode.RECONNECTING, getString(R.string.not_connected_action));
-      return;
-    }
     try {
       JSONObject obj = new JSONObject();
       obj.put("type", "assistant".equals(kind) ? "replay_assistant" : "replay_user");
       obj.put("turn_id", turnId);
-      socket.send(obj.toString());
-      setPrimaryStatus(getString(R.string.loading_replay), "");
+      VoiceReplayPolicy.Result result = VoiceReplayPolicy.send(connectionTracker, generation,
+          () -> socket != null && socket == webSocket, () -> socket.send(obj.toString()));
+      if (result != VoiceReplayPolicy.Result.QUEUED) {
+        showReplayNotice(result == VoiceReplayPolicy.Result.NOT_CONNECTED
+            ? R.string.not_connected_action : R.string.replay_request_failed);
+        appendDiagnostic("Replay not queued: " + result.name());
+      }
+      // A transport enqueue is not proof of playback. The matching server
+      // start event, rather than a click, changes the media presentation.
     } catch (Exception failure) {
+      showReplayNotice(R.string.replay_request_failed);
       appendDiagnostic("Replay request failed: " + failure.getClass().getSimpleName());
     }
   }

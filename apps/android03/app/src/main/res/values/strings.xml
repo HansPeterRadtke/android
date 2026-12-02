@@ -71,6 +71,10 @@
 %2$s</string>
     <string name="sending_transcript">Sending transcript</string>
     <string name="loading_replay">Loading replay</string>
+    <string name="replay_already_playing">A recording is already being replayed.</string>
+    <string name="replay_reply_in_progress">The current reply is still in progress.</string>
+    <string name="replay_audio_unavailable">This recording is unavailable.</string>
+    <string name="replay_request_failed">Could not request the recording. Try again when connected.</string>
     <string name="no_user_audio">No user audio is available yet.</string>
     <string name="no_answer_audio">No answer audio is available yet.</string>
     <string name="not_connected_action">This action needs a live connection.</string>
