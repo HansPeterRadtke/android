@@ -12,6 +12,14 @@ final class VoiceReviewSafetyPolicy {
     return "turn_classifier_unavailable".equals(reason);
   }
 
+  static boolean isIncompleteRecognitionReason(String reason) {
+    return "speech_recognition_incomplete".equals(reason);
+  }
+
+  static boolean isIncompleteRecognition(Object value) {
+    return Boolean.TRUE.equals(value);
+  }
+
   static boolean isRestoredDraftReason(String reason) {
     return "restored_draft".equals(reason);
   }

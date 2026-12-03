@@ -16,8 +16,8 @@ android {
    applicationId 'com.multiverse.voiceclient'
    minSdk 24
    targetSdk 34
-   versionCode 16
-   versionName '0.6.10'
+   versionCode 17
+   versionName '0.6.11'
    testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
  }
  sourceSets {

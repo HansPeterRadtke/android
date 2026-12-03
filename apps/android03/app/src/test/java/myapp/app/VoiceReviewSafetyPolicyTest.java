@@ -19,6 +19,35 @@ public class VoiceReviewSafetyPolicyTest {
     }
   }
 
+  @Test public void incompleteRecognitionUsesExactBooleanAndReason() {
+    assertTrue(VoiceReviewSafetyPolicy.isIncompleteRecognition(Boolean.TRUE));
+    for (Object value : new Object[] {null,Boolean.FALSE,1,"true","false"}) {
+      assertFalse(VoiceReviewSafetyPolicy.isIncompleteRecognition(value));
+    }
+    assertTrue(VoiceReviewSafetyPolicy.isIncompleteRecognitionReason("speech_recognition_incomplete"));
+    assertFalse(VoiceReviewSafetyPolicy.isIncompleteRecognitionReason("empty_final"));
+    assertFalse(VoiceReviewSafetyPolicy.isIncompleteRecognitionReason("speech_recognition_incomplete_extra"));
+    assertFalse(VoiceReviewSafetyPolicy.isIncompleteRecognitionReason(null));
+  }
+
+  @Test public void incompleteCaptureIsReviewableAcrossLiveAndRestoredPaths() throws Exception {
+    String source=activitySource();
+    String ws=method(source,"private void handleWsJson(");
+    String history=method(source,"private void replaceConversationHistory(");
+    assertTrue(ws.contains("isIncompleteRecognitionReason(reason)"));
+    assertTrue(ws.contains("isIncompleteRecognition(obj.opt(\"asr_incomplete\"))"));
+    assertTrue(ws.contains("if (incomplete || !autoSend || restored)"));
+    assertTrue(ws.contains("speechDraftVisible = !heard.isEmpty() || !pendingTurnId.isEmpty()"));
+    assertTrue(ws.contains("latestUserTurnId = pendingTurnId"));
+    assertTrue(ws.contains("voice_incomplete_recognition_review_required"));
+    assertTrue(history.contains("isIncompleteRecognition(turn.opt(\"asr_incomplete\"))"));
+    assertTrue(history.contains("finalDraftIncomplete"));
+    assertTrue(history.contains("voice_incomplete_recognition_review_required"));
+    assertTrue(history.contains("VoiceReviewSafetyPolicy.reviewAudioTurn"));
+    assertFalse(history.contains("submitDraft("));
+    assertFalse(ws.contains("submitDraft("));
+  }
+
   @Test public void restoredDraftEventsAndLatestIntentAreDistinguished() {
     assertTrue(VoiceReviewSafetyPolicy.isRestoredDraftReason("restored_draft"));
     assertFalse(VoiceReviewSafetyPolicy.isRestoredDraftReason("manual_mode"));

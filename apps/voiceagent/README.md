@@ -173,3 +173,9 @@ voice catalog chooser, with an explicit legacy/manual-ID fallback. See
 [the protocol and client acceptance boundary](docs/authenticated-voice-catalog-2026-12-03.md).
 The live installed receiver and Easton-only backend are not updated by
 this source change.
+
+## Current source candidate: recover incomplete speech
+
+Voice Agent 0.6.11 and Android03 1.6.12 distinguish a failed recognition
+segment from silence. See [incomplete speech review](docs/incomplete-speech-review-2026-12-03.md).
+These are candidate source versions, not an installed live release.

@@ -996,8 +996,10 @@ public class MainActivity extends Activity {
           if (manualRecordingRelevant() && !stateTurn.equals(pendingTurnId)) return;
           pendingTurnId = stateTurn;
           String reason = obj.optString("reason", "");
-          String explanation = VoiceReviewSafetyPolicy.isUnverifiedSpeakerReason(reason)
-              ? getString(R.string.voice_speaker_review_required)
+          String explanation = VoiceReviewSafetyPolicy.isIncompleteRecognitionReason(reason)
+              ? getString(R.string.voice_incomplete_recognition_review_required)
+              : VoiceReviewSafetyPolicy.isUnverifiedSpeakerReason(reason)
+                  ? getString(R.string.voice_speaker_review_required)
               : VoiceReviewSafetyPolicy.isUnavailableClassifierReason(reason)
                   ? getString(R.string.voice_classifier_review_required)
                   : VoiceReviewSafetyPolicy.isRestoredDraftReason(reason)
@@ -1060,8 +1062,10 @@ public class MainActivity extends Activity {
           if (!userClaimedDraft) setDraftText(heard, true);
           updateReplayRow();
           boolean restored = obj.optBoolean("restored", false);
-          if (!autoSend || restored) setForegroundMode(ForegroundMode.REVIEW,
-              restored ? getString(R.string.voice_restored_review_required) : null);
+          boolean incomplete = VoiceReviewSafetyPolicy.isIncompleteRecognition(obj.opt("asr_incomplete"));
+          if (incomplete || !autoSend || restored) setForegroundMode(ForegroundMode.REVIEW,
+              incomplete ? getString(R.string.voice_incomplete_recognition_review_required)
+                  : restored ? getString(R.string.voice_restored_review_required) : null);
           updateTranscriptPanel();
         }
       } else if ("turn".equals(type) && "submitted".equals(event)) {
@@ -3247,6 +3251,7 @@ public class MainActivity extends Activity {
     String draftTurn = "";
     String draftText = "";
     boolean draftRequiresReview = false;
+    boolean draftIncomplete = false;
     String draftRecoveryOrigin = "";
     boolean draftUserAudio = false;
     String userAudioTurn = "";
@@ -3276,6 +3281,7 @@ public class MainActivity extends Activity {
             draftText = turn.optString("recognized_text", user).trim();
             draftRequiresReview = VoiceReviewSafetyPolicy.isUnsubmittedReviewDraft(
                 status, turn.optBoolean("requires_review", false));
+            draftIncomplete = VoiceReviewSafetyPolicy.isIncompleteRecognition(turn.opt("asr_incomplete"));
             draftUserAudio = turn.optBoolean("has_user_audio", false);
           }
           continue;
@@ -3305,6 +3311,7 @@ public class MainActivity extends Activity {
     String finalDraftText = draftText;
     String finalDraftRecoveryOrigin = draftRecoveryOrigin;
     boolean finalDraftRequiresReview = draftRequiresReview;
+    boolean finalDraftIncomplete = draftIncomplete;
     String finalUserAudioTurn = VoiceReviewSafetyPolicy.reviewAudioTurn(
         draftTurn, draftUserAudio, userAudioTurn);
     String finalAssistantAudioTurn = assistantAudioTurn;
@@ -3338,8 +3345,9 @@ public class MainActivity extends Activity {
         }
         conversationTextModel.setLiveUser(finalDraftTurn,
             userClaimedDraft ? draftEdit.getText().toString().trim() : finalDraftText);
-        setForegroundMode(ForegroundMode.REVIEW, finalDraftRequiresReview
-            ? getString(R.string.voice_restored_review_required) : null);
+        setForegroundMode(ForegroundMode.REVIEW, finalDraftIncomplete
+            ? getString(R.string.voice_incomplete_recognition_review_required)
+            : finalDraftRequiresReview ? getString(R.string.voice_restored_review_required) : null);
       } else {
         // An edited speech partial can exist even before the server has a
         // final turn ID; keep that human text instead of replacing it.
