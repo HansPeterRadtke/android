@@ -165,3 +165,11 @@ must still be checked on that phone. Neither the prior Blackview work nor
 emulator/server-only checks prove Ulefone functionality. Voice ID selection
 is not yet honored by the Jetson TTS gateway; it requires separate
 server-side implementation and acknowledgment before claiming voice choice.
+
+## Current source candidate: verified voice discovery
+
+Version 0.6.10 (shared Android03 1.6.11) adds an authenticated current-server
+voice catalog chooser, with an explicit legacy/manual-ID fallback. See
+[the protocol and client acceptance boundary](docs/authenticated-voice-catalog-2026-12-03.md).
+The live installed receiver and Easton-only backend are not updated by
+this source change.

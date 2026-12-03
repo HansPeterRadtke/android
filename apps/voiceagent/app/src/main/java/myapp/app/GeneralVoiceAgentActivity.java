@@ -212,6 +212,164 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
   private String currentState = "READY";
   private String serverVoiceSelectionStatus = "Server voice not yet acknowledged.";
   private TextView serverVoiceSelectionView;
+  private long selectionGeneration = -1L;
+  private final GeneralVoiceCatalog catalog = new GeneralVoiceCatalog();
+  // A bounded UI wait, not a server readiness or playback claim.
+  private static final long VOICE_CATALOG_TIMEOUT_MS = 3000L;
+  private Runnable catalogTimeout;
+  private Button catalogButton;
+  private TextView catalogDescription;
+  private EditText catalogVoice;
+  private EditText catalogEndpoint;
+
+  private void resetCatalog() {
+    if (catalogTimeout != null) pairHandler.removeCallbacks(catalogTimeout);
+    catalogTimeout = null;
+    catalog.reset();
+  }
+
+  private boolean catalogEndpointMatches() {
+    if (catalogEndpoint == null) return false;
+    try {
+      return endpoint().equals(GeneralVoiceProfile.normalizeEndpoint(catalogEndpoint.getText().toString()));
+    } catch (IllegalArgumentException invalid) { return false; }
+  }
+
+  private void renderCatalog() {
+    if (catalogButton == null || catalogDescription == null) return;
+    long generation = voiceCatalogConnectionGeneration();
+    boolean matches = catalogEndpointMatches();
+    if (!matches) {
+      catalogButton.setText("Choose available voice");
+      catalogButton.setEnabled(false);
+      catalogDescription.setText("Save and connect to the new server before discovering its voices.");
+      return;
+    }
+    if (generation <= 0) {
+      catalogButton.setText("Choose available voice");
+      catalogButton.setEnabled(false);
+      catalogDescription.setText(authenticatedVoiceGeneration() <= 0
+          ? "Connect to the server to discover its voices."
+          : "This server does not advertise a voice list. You can enter a known voice ID manually.");
+      return;
+    }
+    GeneralVoiceCatalog.State state = catalog.state(generation);
+    catalogButton.setEnabled(state != GeneralVoiceCatalog.State.CHECKING);
+    switch (state) {
+      case CHECKING:
+        catalogButton.setText("Checking available voices");
+        catalogDescription.setText("Checking the current server...");
+        break;
+      case VERIFIED:
+        catalogButton.setText("Choose available voice");
+        catalogDescription.setText("Server default: " + catalog.defaultVoice(generation)
+            + ". English voices advertised by this server: " + catalog.choices(generation).size()
+            + ". A selected voice still requires server acknowledgement.");
+        break;
+      case BUSY:
+        catalogButton.setText("Refresh available voices");
+        catalogDescription.setText("The server is checking another voice list. Tap Refresh to try again.");
+        break;
+      case UNAVAILABLE:
+        catalogButton.setText("Refresh available voices");
+        catalogDescription.setText("No selectable English voices could be verified. Server default is unchanged.");
+        break;
+      case TIMED_OUT:
+        catalogButton.setText("Refresh available voices");
+        catalogDescription.setText("The current server did not return a verified voice list. Try again.");
+        break;
+      default:
+        catalogButton.setText("Refresh available voices");
+        catalogDescription.setText("No verified voice list yet.");
+    }
+  }
+
+  private void discoverVoices() {
+    if (catalogButton == null || !catalogEndpointMatches()) return;
+    long generation = voiceCatalogConnectionGeneration();
+    if (generation <= 0) { resetCatalog(); renderCatalog(); return; }
+    if (catalogTimeout != null) pairHandler.removeCallbacks(catalogTimeout);
+    catalogTimeout = null;
+    String request = java.util.UUID.randomUUID().toString().replace("-","");
+    if (!catalog.begin(generation,request)) return;
+    renderCatalog();
+    if (!requestVoiceCatalog(generation,request)) {
+      catalog.expire(generation,request);
+      renderCatalog();
+      return;
+    }
+    catalogTimeout = () -> {
+      if (catalog.expire(voiceCatalogConnectionGeneration(),request)) renderCatalog();
+    };
+    pairHandler.postDelayed(catalogTimeout,VOICE_CATALOG_TIMEOUT_MS);
+  }
+
+  @Override protected void onVoiceClientConnectionChanged() {
+    long generation = authenticatedVoiceGeneration();
+    if (selectionGeneration != generation) {
+      selectionGeneration = generation;
+      serverVoiceSelectionStatus = "Server voice not yet acknowledged.";
+      if (serverVoiceSelectionView != null)
+        serverVoiceSelectionView.setText(serverVoiceSelectionStatus);
+    }
+    if (catalogButton == null) return;
+    long current = voiceCatalogConnectionGeneration();
+    if (!catalogEndpointMatches() || current <= 0) {
+      resetCatalog();
+      renderCatalog();
+    } else if (catalog.generation() != current) {
+      discoverVoices();
+    } else renderCatalog();
+  }
+
+  @Override protected void onVoiceClientCatalog(JSONObject receipt, long generation) {
+    if (catalogButton == null || !catalogEndpointMatches()
+        || generation != voiceCatalogConnectionGeneration()) return;
+    org.json.JSONArray array = receipt.optJSONArray("english_voice_ids");
+    java.util.List<Object> ids = null;
+    if (array != null && array.length() <= GeneralVoiceCatalog.MAX_VOICES) {
+      ids = new java.util.ArrayList<>();
+      for (int i=0;i<array.length();i++) ids.add(array.opt(i));
+    }
+    Object defaultId = receipt.opt("default_voice_id");
+    if (defaultId == JSONObject.NULL) defaultId = null;
+    if (!receipt.has("default_voice_id")) return;
+    if (catalog.accept(generation,receipt.opt("voice_catalog_protocol"),
+        receipt.opt("connection_generation"),receipt.opt("request_id"),
+        receipt.opt("status"),ids,defaultId)) {
+      if (catalogTimeout != null) pairHandler.removeCallbacks(catalogTimeout);
+      catalogTimeout = null;
+      renderCatalog();
+    }
+  }
+
+  private void chooseCatalogVoice() {
+    long generation = voiceCatalogConnectionGeneration();
+    if (!catalogEndpointMatches() || generation <= 0) {
+      onVoiceClientConnectionChanged();
+      return;
+    }
+    java.util.List<String> choices = catalog.choices(generation);
+    if (choices.isEmpty()) { discoverVoices(); return; }
+    final EditText voice = catalogVoice;
+    final String defaultId = catalog.defaultVoice(generation);
+    String[] labels = new String[choices.size()+1];
+    labels[0] = "Server default (" + defaultId + ")";
+    for (int i=0;i<choices.size();i++) labels[i+1] = choices.get(i);
+    new MaterialAlertDialogBuilder(this).setTitle("Available English voices")
+        .setItems(labels,(dialog,index)->{
+          // A chooser already open when a socket or endpoint changes must
+          // not apply its old list to a different connection.
+          if (catalogVoice != voice || !catalogEndpointMatches()
+              || voiceCatalogConnectionGeneration() != generation
+              || !catalog.choices(generation).equals(choices)
+              || !catalog.defaultVoice(generation).equals(defaultId)) {
+            Toast.makeText(this,"The voice list changed. Refresh and choose again.",Toast.LENGTH_LONG).show();
+            return;
+          }
+          voice.setText(index == 0 ? "" : choices.get(index-1));
+        }).setNegativeButton("Cancel",null).show();
+  }
 
   private SharedPreferences preferences() {
     return getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -248,7 +406,8 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
   @Override protected void onVoiceClientVoiceStatus(boolean supported, String configuredVoiceId) {
     String description = GeneralVoiceSelectionReceipt.description(supported, configuredVoiceId);
     runOnUiThread(() -> {
-      if (isFinishing() || isDestroyed()) return;
+      if (isFinishing() || isDestroyed() || authenticatedVoiceGeneration() <= 0) return;
+      onVoiceClientConnectionChanged();
       boolean changed = !description.equals(serverVoiceSelectionStatus);
       serverVoiceSelectionStatus = description;
       if (serverVoiceSelectionView != null) serverVoiceSelectionView.setText(description);
@@ -327,6 +486,7 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
   @Override protected void onVoiceClientStatus(String state) {
     currentState=state;
     if(visual!=null)visual.state(state);
+    runOnUiThread(this::onVoiceClientConnectionChanged);
     if("UNAVAILABLE".equals(state) && needsPairing())
       pairingStatus("Tap Connect to authorize this phone in Raspi.");
   }
@@ -444,7 +604,19 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
     clear.setOnClickListener(v->{preferences().edit().remove("avatar").apply();loadAvatar();});
 
     EditText voice=edit(voiceId(),"Empty = server default");
-    field(content,"Requested server voice ID",voice);
+    catalogVoice=voice;
+    field(content,"Voice ID (optional)",voice);
+    catalogButton=new Button(this);
+    catalogButton.setText("Choose available voice");
+    catalogButton.setAllCaps(false);
+    catalogButton.setMinHeight(dp(48));
+    catalogButton.setEnabled(false);
+    content.addView(catalogButton);
+    catalogButton.setOnClickListener(v->chooseCatalogVoice());
+    catalogDescription=new TextView(this);
+    catalogDescription.setTextSize(13);
+    catalogDescription.setTextColor(0xff606673);
+    content.addView(catalogDescription);
     TextView note=new TextView(this);
     note.setText("The server must support and acknowledge a voice ID. This phone does not synthesize voices.");
     note.setTextColor(0xff606673);
@@ -458,6 +630,14 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
     content.addView(serverVoiceSelectionView);
 
     EditText server=edit(endpoint(),"wss://your-server/ws");
+    catalogEndpoint=server;
+    server.addTextChangedListener(new android.text.TextWatcher() {
+      @Override public void beforeTextChanged(CharSequence value,int start,int count,int after) {}
+      @Override public void onTextChanged(CharSequence value,int start,int before,int count) {
+        onVoiceClientConnectionChanged();
+      }
+      @Override public void afterTextChanged(android.text.Editable value) {}
+    });
     server.setInputType(android.text.InputType.TYPE_CLASS_TEXT
         | android.text.InputType.TYPE_TEXT_VARIATION_URI);
     field(content,"Compatible secure audio server",server);
@@ -509,8 +689,16 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
         dialog.dismiss();
         recreate(); // Rebuild visuals and securely reconnect with updated preferences.
       }));
-    dialog.setOnDismissListener(ignored -> serverVoiceSelectionView = null);
+    dialog.setOnDismissListener(ignored -> {
+      resetCatalog();
+      serverVoiceSelectionView=null;
+      catalogButton=null;
+      catalogDescription=null;
+      catalogVoice=null;
+      catalogEndpoint=null;
+    });
     dialog.show();
+    onVoiceClientConnectionChanged();
   }
 
   @Override protected void onPause() {
@@ -536,6 +724,11 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
     pairingForeground = false;
     pairHandler.removeCallbacks(refreshPairing);
     pairNetwork.shutdownNow();
+    resetCatalog();
+    catalogButton=null;
+    catalogDescription=null;
+    catalogVoice=null;
+    catalogEndpoint=null;
     super.onDestroy();
   }
 }

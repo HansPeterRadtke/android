@@ -134,6 +134,7 @@ public class MainActivity extends Activity {
   private final Object playbackStateLock = new Object();
   private VoicePlaybackTarget activePlaybackTarget;
   private volatile long playbackStopHelloGeneration = -1L;
+  private volatile long voiceCatalogHelloGeneration = -1L;
   // Audible completion proofs are retained independently of the active
   // stream. New playback, replay or stopping another stream cannot erase
   // an already completed device playback proof.
@@ -713,6 +714,7 @@ public class MainActivity extends Activity {
     }
     reconnectScheduledGeneration = -1L;
     // No capability learned on a previous socket is valid on this one.
+    voiceCatalogHelloGeneration = -1L;
     manualUploadHelloGeneration = -1L;
     manualUploadReadyGeneration = -1L;
     manualRecoveryHelloGeneration = -1L;
@@ -901,7 +903,8 @@ public class MainActivity extends Activity {
       // Serialize shared editor/UI state and recheck ownership after queuing.
       if ("history".equals(type) || "manual_upload_ready".equals(type)
           || "state".equals(type) || "asr".equals(type)
-          || "turn".equals(type) || "error".equals(type)) {
+          || "turn".equals(type) || "error".equals(type)
+          || "voice".equals(type) || "voice_catalog".equals(type)) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
           runOnUiThread(() -> {
             if (connectionTracker.hasHello(listenerGeneration))
@@ -1137,6 +1140,9 @@ public class MainActivity extends Activity {
         }
       } else if ("worker".equals(type)) {
         handleWorkerEvent(obj);
+      } else if ("voice_catalog".equals(type)) {
+        if (voiceCatalogConnectionGeneration() == listenerGeneration)
+          onVoiceClientCatalog(obj, listenerGeneration);
       } else if ("voice".equals(type)) {
         // This is the paired server's CONFIGURATION receipt, not acoustic
         // evidence that a specific voice was heard. Keep it nonfatal and
@@ -1226,6 +1232,8 @@ public class MainActivity extends Activity {
       updateServiceHealth();
       return;
     }
+    voiceCatalogHelloGeneration = Integer.valueOf(1).equals(obj.opt("voice_catalog_protocol"))
+        ? listenerGeneration : -1L;
     playbackReceiptHelloGeneration = listenerGeneration;
     playbackReceiptProtocolGeneration = Integer.valueOf(1).equals(obj.opt("playback_receipt_protocol"))
         ? listenerGeneration : -1L;
@@ -1275,6 +1283,39 @@ public class MainActivity extends Activity {
   protected void customizeVoiceClientState(JSONObject message) throws Exception {}
   protected void onVoiceClientStatus(String state) {}
   protected void onVoiceClientVoiceStatus(boolean supported, String configuredVoiceId) {}
+  protected void onVoiceClientCatalog(JSONObject receipt, long generation) {}
+  protected void onVoiceClientConnectionChanged() {}
+  protected final long authenticatedVoiceGeneration() {
+    synchronized (connectionTracker) {
+      long current = connectionTracker.currentGeneration();
+      return connectionTracker.hasHello(current) ? current : -1L;
+    }
+  }
+  protected final long voiceCatalogConnectionGeneration() {
+    synchronized (connectionTracker) {
+      long current = authenticatedVoiceGeneration();
+      return current > 0 && voiceCatalogHelloGeneration == current ? current : -1L;
+    }
+  }
+  protected final boolean requestVoiceCatalog(long generation, String requestId) {
+    if (requestId == null || !requestId.matches("[0-9a-f]{32}")) return false;
+    synchronized (connectionTracker) {
+      WebSocket socket = webSocket;
+      if (socket == null || generation <= 0 || voiceCatalogConnectionGeneration() != generation)
+        return false;
+      try {
+        JSONObject query = new JSONObject();
+        query.put("type","voice_catalog");
+        query.put("voice_catalog_protocol",1);
+        query.put("connection_generation",generation);
+        query.put("request_id",requestId);
+        return socket.send(query.toString());
+      } catch (Exception failure) {
+        appendDiagnostic("Voice catalog query failed: " + failure.getClass().getSimpleName());
+        return false;
+      }
+    }
+  }
   protected boolean isVoiceClientSessionActive() { return running.get(); }
   protected final void showVoiceClientPairingStatus(String title, String explanation) {
     runOnUiThread(() -> setPrimaryStatus(title, explanation));
@@ -2537,6 +2578,7 @@ public class MainActivity extends Activity {
     // from a replaced socket cannot repaint its old dependency state.
     runOnUiThread(() -> {
       if (isDestroyed() || componentHealthView == null) return;
+      onVoiceClientConnectionChanged();
       String value;
       if (!hasRequiredAudioPermissions()) {
         value = "";
