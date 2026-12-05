@@ -32,10 +32,11 @@ final class SyncEngine {
 
     private static String perform(Context context, int connectTimeout, int readTimeout) {
         CalendarStore store=new CalendarStore(context);
-        if(!store.configured()) {
-            store.markError("Connect to Raspi in Settings.");
-            return "Connect to Raspi in Settings.";
+        if(store.pendingEnrollment()!=null) {
+            String enrollment=EnrollmentController.advance(context,connectTimeout,readTimeout);
+            if(!"Device approved.".equals(enrollment)) return enrollment;
         }
+        if(!store.configured()) return "Connect to Raspi in Settings.";
         HttpURLConnection http=null;
         try {
             URL url=new URL(store.server()+"/mobile-calendar/v1/events");

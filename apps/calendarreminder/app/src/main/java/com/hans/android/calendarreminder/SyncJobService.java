@@ -35,7 +35,8 @@ public final class SyncJobService extends JobService {
     }
 
     @Override public boolean onStartJob(JobParameters params) {
-        if(!new CalendarStore(this).liveEnabled()) return false;
+        CalendarStore store=new CalendarStore(this);
+        if(!store.liveEnabled() && store.pendingEnrollment()==null) return false;
         java.util.concurrent.atomic.AtomicBoolean running=new java.util.concurrent.atomic.AtomicBoolean(true);
         activeJobs.put(params.getJobId(),running);
         new Thread(()->{

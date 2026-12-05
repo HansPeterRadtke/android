@@ -9,9 +9,11 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.net.Uri;
 import android.provider.Settings;
 import android.text.InputType;
-import android.text.method.PasswordTransformationMethod;
 import android.view.*;
 import android.widget.*;
 import java.text.SimpleDateFormat;
@@ -35,7 +37,30 @@ public final class MainActivity extends Activity {
     private LinearLayout page;
     private boolean settingsVisible=false, syncing=false;
     private String feedback="";
-    private String pendingServer="", pendingToken="";
+    private final Handler approvalHandler=new Handler(Looper.getMainLooper());
+    private boolean resumed, renderedPendingApproval;
+    private final Runnable approvalTick=new Runnable() {
+        @Override public void run() {
+            if(!resumed) return;
+            if(!syncing) {
+                boolean waiting=store.pendingEnrollment()!=null;
+                if(waiting) syncNow();
+                else if(renderedPendingApproval) {
+                    if(store.configured()) {
+                        settingsVisible=false;
+                        feedback=store.lastSuccessMs()>0?"Device connected.":"Device approved; checking calendar.";
+                        visibleWatcher.start();
+                        FastSyncReceiver.schedule(MainActivity.this);
+                        if(store.lastSuccessMs()==0) syncNow();else draw();
+                    } else {
+                        feedback="Approval request expired. Request a new connection.";
+                        draw();
+                    }
+                }
+            }
+            approvalHandler.postDelayed(this,5000);
+        }
+    };
     private int lastShownSuccess=0;
     private String selectedEventKey=null;
     private long selectedEventStart=0;
@@ -93,11 +118,20 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed=true;
+        approvalHandler.removeCallbacks(approvalTick);
+        approvalHandler.postDelayed(approvalTick,1000);
         if(store!=null && page!=null) {
             ReminderScheduler.scheduleAll(this);
             FastSyncReceiver.schedule(this);
             draw();
         }
+    }
+
+    @Override protected void onPause() {
+        resumed=false;
+        approvalHandler.removeCallbacks(approvalTick);
+        super.onPause();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -127,17 +161,7 @@ public final class MainActivity extends Activity {
             intent.removeExtra(EXTRA_SHOW_TEST_DETAILS);
             return;
         }
-        if(intent.getData()==null) return;
-        android.net.Uri uri=intent.getData();
-        if("raspicalendar".equals(uri.getScheme()) && "connect".equals(uri.getHost())) {
-            pendingServer=uri.getQueryParameter("server");
-            pendingToken=uri.getQueryParameter("token");
-            if(pendingServer==null) pendingServer="";
-            if(pendingToken==null) pendingToken="";
-            settingsVisible=true;
-            selectedEventKey=null;
-            testDetailsVisible=false;
-        }
+
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -210,6 +234,7 @@ public final class MainActivity extends Activity {
     }
 
     private void draw() {
+        renderedPendingApproval=store.pendingEnrollment()!=null;
         ScrollView scroller=new ScrollView(this);
         scroller.setFillViewport(true);
         scroller.setBackgroundColor(BACKGROUND);
@@ -251,8 +276,9 @@ public final class MainActivity extends Activity {
     private void renderOverview() {
         if(!feedback.isEmpty()) notice(feedback,feedback.startsWith("Sync failed")?RED:ACCENT);
         if(!store.configured()) {
-            notice("Not connected to Raspi. Connect once to receive private appointment reminders.",RED);
-            page.addView(button("Connect to Raspi",()->{settingsVisible=true;draw();},true));
+            boolean waiting=store.pendingEnrollment()!=null;
+            notice(waiting?"Waiting for approval in the Raspi administration portal.":"Not connected to Raspi. Connect once to receive private appointment reminders.",RED);
+            page.addView(button(waiting?"View approval request":"Connect to Raspi",()->{settingsVisible=true;draw();},true));
             gap(page,14);
         } else {
             String status;
@@ -524,29 +550,46 @@ public final class MainActivity extends Activity {
         if(!feedback.isEmpty()) notice(feedback,feedback.startsWith("Pairing failed")?RED:ACCENT);
         page.addView(text("Connection",21,INK,true));
         gap(page,6);
-        page.addView(text("Only your Raspi-hosted Google Calendar. This app never reads Etar or Android calendars.",14,MUTED,false));
+        page.addView(text("Your private Raspi calendar. This app never reads Etar or Android calendars.",14,MUTED,false));
         gap(page,14);
         LinearLayout box=card();
         box.addView(text("Raspi server",14,INK,true));
         gap(box,5);
         EditText serverField=new EditText(this);
         serverField.setSingleLine(true);
-        serverField.setText(!pendingServer.isEmpty()?pendingServer:store.server());
+        EnrollmentClient.Session pending=store.pendingEnrollment();
+        serverField.setText(pending!=null?pending.server:store.server());
+        serverField.setEnabled(pending==null&&!syncing);
         serverField.setTextSize(15);
         serverField.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         serverField.setContentDescription("Raspi server HTTPS address");
         box.addView(serverField,new LinearLayout.LayoutParams(-1,dp(55)));
         gap(box,10);
-        box.addView(text("Pairing code",14,INK,true));
-        EditText secretField=new EditText(this);
-        secretField.setSingleLine(true);
-        secretField.setText(pendingToken);
-        secretField.setTextSize(15);
-        secretField.setHint(store.configured()?"Leave empty to keep saved token":"Enter pairing code from ChatGPT");
-        secretField.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        secretField.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        secretField.setContentDescription("One-time pairing code or existing private token");
-        box.addView(secretField,new LinearLayout.LayoutParams(-1,dp(55)));
+        if(pending!=null) {
+            box.addView(text("Waiting for owner approval",16,INK,true));
+            box.addView(text("Approve this device once in the Raspi administration portal. No code is needed.",14,MUTED,false));
+            box.addView(text("Request ID: "+pending.id,12,MUTED,false));
+            gap(box,6);
+            box.addView(button("Open approval page",()->{
+                try {startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(pending.approvalUrl())));}
+                catch(Exception unavailable){feedback="Open the Raspi Calendar devices page on another computer.";draw();}
+            },false));
+            Button cancel=button("Cancel connection request",()->{
+                syncing=true;feedback="Cancelling request…";draw();
+                new Thread(()->{
+                    EnrollmentController.cancel(getApplicationContext());
+                    FastSyncReceiver.schedule(getApplicationContext());
+                    runOnUiThread(()->{
+                        if(isFinishing()||isDestroyed())return;
+                        syncing=false;feedback="Connection request cancelled on this phone.";draw();
+                    });
+                },"raspi-calendar-cancel-enrollment").start();
+            },false);
+            cancel.setEnabled(!syncing);
+            box.addView(cancel);
+        } else if(!store.configured()) {
+            box.addView(text("Request a connection, then approve the phone in the Raspi portal once.",14,MUTED,false));
+        }
         gap(box,10);
         box.addView(text("Default reminder time",14,INK,true));
         Spinner lead=new Spinner(this);
@@ -582,47 +625,30 @@ public final class MainActivity extends Activity {
         });
         box.addView(automatic);
         gap(box,12);
-        Button save=button("Save and synchronize",()->{
+        Button save=button(pending!=null?"Check approval":store.configured()?"Save settings":"Request connection",()->{
             try {
                 String server=CalendarStore.validatedServer(serverField.getText().toString());
-                String entered=secretField.getText().toString().trim();
                 int chosenMinutes=minutes[lead.getSelectedItemPosition()];
-                if(PairingClient.looksLikeCode(entered)) {
-                    syncing=true;
-                    feedback="Pairing with Raspi…";
-                    pendingToken=entered;
-                    pendingServer=server;
-                    draw();
-                    new Thread(()->{
-                        try {
-                            String deviceToken=PairingClient.redeem(server,entered);
-                            runOnUiThread(()->{
-                                if(isFinishing()||isDestroyed()) return;
-                                try {
-                                    finishConnection(server,deviceToken,chosenMinutes);
-                                } catch(IllegalArgumentException ex) {
-                                    syncing=false; feedback="Pairing failed: "+ex.getMessage(); draw();
-                                }
-                            });
-                        } catch(Exception ex) {
-                            String message=ex.getMessage()==null?ex.getClass().getSimpleName():ex.getMessage();
-                            runOnUiThread(()->{
-                                if(isFinishing()||isDestroyed()) return;
-                                syncing=false;feedback="Pairing failed: "+message;draw();
-                            });
-                        }
-                    },"raspi-calendar-pairing").start();
-                    return;
-                }
-                String token=entered.isEmpty()?store.token():entered;
-                finishConnection(server,token,chosenMinutes);
+                if(pending!=null) syncNow();
+                else if(store.configured() && store.server().equals(server)) {
+                    store.setLeadMinutes(chosenMinutes);
+                    ReminderScheduler.scheduleAll(this);
+                    feedback="Settings saved";draw();
+                } else requestEnrollment(server,chosenMinutes);
             } catch(IllegalArgumentException ex) {
-                feedback=ex.getMessage();
-                Toast.makeText(this,feedback,Toast.LENGTH_LONG).show();
+                feedback=ex.getMessage();draw();
             }
         },true);
         save.setEnabled(!syncing);
         box.addView(save);
+        if(pending==null && store.configured()) {
+            Button renew=button("Request new device approval",()->{
+                try {requestEnrollment(CalendarStore.validatedServer(serverField.getText().toString()),
+                    minutes[lead.getSelectedItemPosition()]);}
+                catch(IllegalArgumentException ex){feedback=ex.getMessage();draw();}
+            },false);
+            renew.setEnabled(!syncing);box.addView(renew);
+        }
         page.addView(box);
         gap(page,16);
         page.addView(text("Notification access",19,INK,true));
@@ -641,25 +667,23 @@ public final class MainActivity extends Activity {
         page.addView(text("While open, this app watches Raspi for changes. In the background it schedules frequent short refreshes, without any permanent tray notification. Android can defer refreshes in deep sleep. Once downloaded, appointment alarms work offline.",13,MUTED,false));
     }
 
-    private void finishConnection(String server,String token,int minutes) {
-        List<CalendarEvent> previous=store.events();
-        store.saveConnection(server,token);
-        store.setLeadMinutes(minutes);
-        ReminderScheduler.reschedule(this,previous,store.events());
-        pendingToken="";
-        pendingServer="";
-        settingsVisible=false;
-        syncing=false;
-        feedback="Connected. Events synchronize automatically.";
-        try {
-            SyncJobService.ensurePeriodic(this);
-            FastSyncReceiver.schedule(this);
-            visibleWatcher.start();
-            SyncJobService.requestSync(this);
-        } catch(RuntimeException failure) {
-            store.setLiveStatus("Scheduled synchronization unavailable");
-        }
-        draw();
+    private void requestEnrollment(String server,int minutes) {
+        if(syncing) return;
+        syncing=true;feedback="Requesting connection…";draw();
+        new Thread(()->{
+            String outcome;
+            try {
+                EnrollmentController.request(getApplicationContext(),server,minutes);
+                FastSyncReceiver.schedule(getApplicationContext());
+                SyncJobService.requestSync(getApplicationContext());
+                outcome="Connection requested. Approve this device in the Raspi portal.";
+            } catch(Exception ex) { outcome="Could not request connection. Check the server and try again."; }
+            final String message=outcome;
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                syncing=false;feedback=message;draw();
+            });
+        },"raspi-calendar-enrollment").start();
     }
 
     private void requestNotificationPermission() {
@@ -696,13 +720,21 @@ public final class MainActivity extends Activity {
 
     private void syncNow() {
         if(syncing) return;
-        if(!store.configured()) { settingsVisible=true;draw();return; }
-        syncing=true;feedback="Synchronizing with Raspi…";draw();
+        final boolean enrolling=store.pendingEnrollment()!=null;
+        if(!store.configured() && !enrolling) { settingsVisible=true;draw();return; }
+        syncing=true;feedback=enrolling?"Checking device approval…":"Synchronizing with Raspi…";draw();
         new Thread(()->{
             String outcome=SyncEngine.run(getApplicationContext());
             runOnUiThread(()->{
                 if(isFinishing() || isDestroyed()) return;
-                syncing=false;feedback=outcome;draw();
+                syncing=false;feedback=outcome;
+                if(enrolling && store.pendingEnrollment()==null && store.configured() &&
+                    (outcome.startsWith("Synced ") || outcome.startsWith("Checked "))) {
+                    settingsVisible=false;
+                    visibleWatcher.start();
+                    FastSyncReceiver.schedule(this);
+                }
+                draw();
             });
         },"raspi-calendar-manual-sync").start();
     }

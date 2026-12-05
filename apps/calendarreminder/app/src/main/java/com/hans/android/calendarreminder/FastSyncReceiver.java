@@ -29,7 +29,7 @@ public final class FastSyncReceiver extends BroadcastReceiver {
 
     static void schedule(Context context) {
         CalendarStore store=new CalendarStore(context);
-        if(!store.configured() || !store.liveEnabled()) {
+        if(store.pendingEnrollment()==null && (!store.configured() || !store.liveEnabled())) {
             cancel(context);
             return;
         }
@@ -62,7 +62,8 @@ public final class FastSyncReceiver extends BroadcastReceiver {
         Context app=context.getApplicationContext();
         // Reschedule before any slow network work so a network error cannot
         // permanently disable future background checks.
-        if(!new CalendarStore(app).configured() || !new CalendarStore(app).liveEnabled()) {
+        CalendarStore store=new CalendarStore(app);
+        if(store.pendingEnrollment()==null && (!store.configured() || !store.liveEnabled())) {
             cancel(app);
             return;
         }

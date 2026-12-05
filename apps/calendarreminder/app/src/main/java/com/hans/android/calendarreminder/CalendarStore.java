@@ -28,7 +28,44 @@ public final class CalendarStore {
     }
 
     String server() { return prefs.getString("server",DEFAULT_SERVER); }
-    String token() { return prefs.getString("token",""); }
+    private static final Object VAULT_LOCK=new Object();
+    String token() {
+        synchronized(VAULT_LOCK) {
+            String sealed=prefs.getString("deviceCredential","");
+            if(!sealed.isEmpty()) return CalendarVault.open(app,"device-credential",sealed);
+            String legacy=prefs.getString("token","");
+            if(!legacy.isEmpty()) {
+                try {
+                    String migrated=CalendarVault.seal(app,"device-credential",legacy);
+                    prefs.edit().putString("deviceCredential",migrated).remove("token").commit();
+                } catch(IllegalStateException ignored) { /* Preserve a legacy connection. */ }
+            }
+            return legacy;
+        }
+    }
+    EnrollmentClient.Session pendingEnrollment() {
+        synchronized(VAULT_LOCK) {
+            String sealed=prefs.getString("pendingEnrollment","");
+            if(sealed.isEmpty()) return null;
+            try {
+                EnrollmentClient.Session session=EnrollmentClient.Session.parse(
+                    CalendarVault.open(app,"pending-enrollment",sealed));
+                if(System.currentTimeMillis()<session.expires) return session;
+            }catch(Exception ignored){}
+            prefs.edit().remove("pendingEnrollment").commit();
+            return null;
+        }
+    }
+    void savePendingEnrollment(EnrollmentClient.Session session) throws Exception {
+        synchronized(VAULT_LOCK) {
+            if(!prefs.edit().putString("pendingEnrollment",
+                CalendarVault.seal(app,"pending-enrollment",session.serialize())).commit())
+                throw new IllegalStateException("Could not save enrollment");
+        }
+    }
+    void clearPendingEnrollment() {
+        synchronized(VAULT_LOCK) {prefs.edit().remove("pendingEnrollment").commit();}
+    }
     boolean configured() { return token().length()>20 && server().startsWith("https://"); }
     int leadMinutes() { return prefs.getInt("leadMinutes",10); }
     long lastSuccessMs() { return prefs.getLong("lastSuccessMs",0); }
@@ -76,16 +113,20 @@ public final class CalendarStore {
         if (secret==null || secret.trim().length()<32) throw new IllegalArgumentException("Invalid connection token.");
         String target=validatedServer(server);
         String cleaned=secret.trim();
-        boolean changed=!target.equals(server()) || !cleaned.equals(token());
-        if(changed) {
-            data.delete();
-            notifiedData.delete();
-            prefs.edit().remove("delivered").remove("lastRevision")
-                .remove("liveStatus").remove("lastLiveContactMs").commit();
+        String sealed=CalendarVault.seal(app,"device-credential",cleaned);
+        synchronized(VAULT_LOCK) {
+            boolean changed=!target.equals(server()) || !cleaned.equals(token());
+            SharedPreferences.Editor edit=prefs.edit().putString("server",target)
+                .putString("deviceCredential",sealed).remove("token").remove("lastError")
+                .remove("remoteSync").remove("lastSuccessMs");
+            if(changed) edit.remove("delivered").remove("lastRevision")
+                .remove("liveStatus").remove("lastLiveContactMs");
+            if(!edit.commit()) throw new IllegalStateException("Could not save device connection");
+            if(changed) {
+                data.delete();
+                notifiedData.delete();
+            }
         }
-        prefs.edit().putString("server",target)
-            .putString("token",cleaned).remove("lastError")
-            .remove("remoteSync").remove("lastSuccessMs").commit();
     }
     void setLeadMinutes(int minutes) {
         if (minutes<0 || minutes>1440) throw new IllegalArgumentException("Invalid notification lead time");
