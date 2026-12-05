@@ -37,3 +37,6 @@ project(':apps:voicebutton').projectDir = file('apps/voicebutton/app')
 // Voice Agent client shares Android03 audio, transport and playback source.
 include ':apps:voiceagent'
 project(':apps:voiceagent').projectDir = file('apps/voiceagent/app')
+
+include ':apps:calendarreminder'
+project(':apps:calendarreminder').projectDir = file('apps/calendarreminder/app')
