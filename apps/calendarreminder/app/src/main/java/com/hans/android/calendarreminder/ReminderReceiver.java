@@ -15,6 +15,8 @@ public final class ReminderReceiver extends BroadcastReceiver {
 
     @Override public void onReceive(Context context,Intent intent) {
         if(intent==null) return;
+        // The OS may start this receiver without ever starting the Activity.
+        ReminderScheduler.ensureChannel(context);
         if(ReminderScheduler.ACTION_TEST.equals(intent.getAction())) {
             showTestNotification(context);
             return;
@@ -149,8 +151,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
     }
 
     private static boolean notificationsAllowed(Context context) {
-        return Build.VERSION.SDK_INT<33 ||
-            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED;
+        return ReminderScheduler.notificationsAllowed(context);
     }
 
     private static void showTestNotification(Context context) {

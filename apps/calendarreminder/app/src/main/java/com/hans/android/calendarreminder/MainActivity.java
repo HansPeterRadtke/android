@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     private final SimpleDateFormat dateTime=new SimpleDateFormat("EEE, d MMM · HH:mm",Locale.getDefault());
     private final SimpleDateFormat dateOnly=new SimpleDateFormat("EEE, d MMM yyyy",Locale.getDefault());
     private CalendarStore store;
+    private VisibleCalendarWatcher visibleWatcher;
     private LinearLayout page;
     private boolean settingsVisible=false, syncing=false;
     private String feedback="";
@@ -42,7 +43,8 @@ public final class MainActivity extends Activity {
     private final BroadcastReceiver liveUpdate=new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if(!settingsVisible && !syncing) {
-                feedback="Appointments updated automatically";
+                if(intent.getBooleanExtra("changed",false))
+                    feedback="Appointments updated automatically";
                 draw();
             }
         }
@@ -55,6 +57,7 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR |
             View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         store=new CalendarStore(this);
+        visibleWatcher=new VisibleCalendarWatcher(this);
         if(state!=null) {
             selectedEventKey=state.getString("selected_event_key");
             selectedEventStart=state.getLong("selected_event_start",0);
@@ -63,25 +66,27 @@ public final class MainActivity extends Activity {
         }
         ReminderScheduler.ensureChannel(this);
         SyncJobService.ensurePeriodic(this);
+        FastSyncReceiver.schedule(this);
         handleProvisioningIntent(getIntent());
         draw();
-        // Continuous sync is started by onStart; manual interaction is not required.
+        // Foreground long polling is active only while this Activity is visible;
+        // quick bounded alarm-driven checks continue without a permanent tray item.
     }
 
     @Override protected void onStart() {
         super.onStart();
-        IntentFilter updates=new IntentFilter(LiveSyncService.ACTION_SYNC_COMPLETE);
+        IntentFilter updates=new IntentFilter(VisibleCalendarWatcher.ACTION_SYNC_COMPLETE);
         if(Build.VERSION.SDK_INT>=33) {
             registerReceiver(liveUpdate,updates,Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(liveUpdate,updates);
         }
-        // Scheduled network jobs keep the cache fresh without a permanent tray item.
-        LiveSyncService.stop(this);
-        if(store.configured()) SyncJobService.requestSync(this);
+        FastSyncReceiver.schedule(this);
+        if(store.configured() && store.liveEnabled()) visibleWatcher.start();
     }
 
     @Override protected void onStop() {
+        visibleWatcher.stop();
         try { unregisterReceiver(liveUpdate); } catch(IllegalArgumentException ignored) {}
         super.onStop();
     }
@@ -90,7 +95,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         if(store!=null && page!=null) {
             ReminderScheduler.scheduleAll(this);
-            if(store.configured() && store.liveEnabled()) SyncJobService.requestSync(this);
+            FastSyncReceiver.schedule(this);
             draw();
         }
     }
@@ -253,20 +258,23 @@ public final class MainActivity extends Activity {
             String status;
             long age=System.currentTimeMillis()-store.lastSuccessMs();
             if(store.lastSuccessMs()==0) status="No successful synchronization yet";
-            else if(age>60*60_000L) status="Calendar may be outdated · Last synced "+ago(age);
+            else if(age>3*60_000L) status="Calendar may be outdated · Last checked "+ago(age);
             else status="Last synced "+ago(age);
             if(!store.lastError().isEmpty())
                 notice("Synchronization failed · "+store.lastError(),RED);
             LinearLayout line=card();
             line.addView(text(status,14,
-                (age>60*60_000L || store.lastSuccessMs()==0)?RED:GREEN,false));
-            String liveState=store.liveEnabled()?store.liveStatus():"Paused in Settings";
-            boolean connected=store.liveEnabled() &&
-                liveState.startsWith("Connected;") &&
-                System.currentTimeMillis()-store.lastLiveContactMs()<90000;
+                (age>3*60_000L || store.lastSuccessMs()==0)?RED:GREEN,false));
+            boolean updatesEnabled=store.liveEnabled();
+            boolean visiblyConnected=updatesEnabled &&
+                store.liveStatus().startsWith("Connected;") &&
+                System.currentTimeMillis()-store.lastLiveContactMs()<60000;
             gap(line,7);
-            line.addView(text(connected ? "Automatic updates connected"
-                : "Automatic updates: "+liveState,14,connected?GREEN:RED,false));
+            String updateState=!updatesEnabled?"Automatic updates paused":
+                visiblyConnected?"Watching Raspi while this app is open":
+                "Automatic background checks enabled; Android may delay them";
+            line.addView(text(updateState,14,
+                !updatesEnabled?RED:(visiblyConnected?GREEN:MUTED),false));
             if(store.invalidCount()>0) {
                 gap(line,8);
                 line.addView(text("Some server events could not be processed.",13,RED,true));
@@ -279,11 +287,10 @@ public final class MainActivity extends Activity {
             gap(page,14);
         }
 
-        boolean notificationsAllowed=Build.VERSION.SDK_INT<33 ||
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED;
+        boolean notificationsAllowed=ReminderScheduler.notificationsAllowed(this);
         boolean exact=ReminderScheduler.exactAvailable(this);
         if(!notificationsAllowed) {
-            notice("Reminders are blocked until Android notifications are enabled.",RED);
+            notice("Android notifications or the calendar reminder channel are blocked.",RED);
             page.addView(button("Enable notifications",this::requestNotificationPermission,false));
             gap(page,13);
         }
@@ -563,10 +570,13 @@ public final class MainActivity extends Activity {
             store.setLiveEnabled(enabled);
             if(enabled) {
                 SyncJobService.ensurePeriodic(this);
+                FastSyncReceiver.schedule(this);
+                visibleWatcher.start();
                 SyncJobService.requestSync(this);
             } else {
                 SyncJobService.stopPeriodic(this);
-                LiveSyncService.stop(this);
+                FastSyncReceiver.cancel(this);
+                visibleWatcher.stop();
                 store.setLiveStatus("Paused in Settings");
             }
         });
@@ -628,7 +638,7 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,"Test reminder scheduled",Toast.LENGTH_SHORT).show();
         },false));
         gap(page,11);
-        page.addView(text("The phone checks Raspi periodically without a permanent status notification. Already cached reminders work offline. Android may delay background synchronization to save power.",13,MUTED,false));
+        page.addView(text("While open, this app watches Raspi for changes. In the background it schedules frequent short refreshes, without any permanent tray notification. Android can defer refreshes in deep sleep. Once downloaded, appointment alarms work offline.",13,MUTED,false));
     }
 
     private void finishConnection(String server,String token,int minutes) {
@@ -643,6 +653,8 @@ public final class MainActivity extends Activity {
         feedback="Connected. Events synchronize automatically.";
         try {
             SyncJobService.ensurePeriodic(this);
+            FastSyncReceiver.schedule(this);
+            visibleWatcher.start();
             SyncJobService.requestSync(this);
         } catch(RuntimeException failure) {
             store.setLiveStatus("Scheduled synchronization unavailable");
@@ -651,9 +663,23 @@ public final class MainActivity extends Activity {
     }
 
     private void requestNotificationPermission() {
-        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+        if(Build.VERSION.SDK_INT>=33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},44);
-        else Toast.makeText(this,"Notifications are already enabled.",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if(!ReminderScheduler.notificationsAllowed(this)) {
+            try {
+                Intent settings=new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName());
+                startActivity(settings);
+            } catch(ActivityNotFoundException error) {
+                Toast.makeText(this,"Open Android Settings → Apps → Raspi Calendar → Notifications.",
+                    Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        Toast.makeText(this,"Appointment notifications are enabled.",Toast.LENGTH_SHORT).show();
     }
 
     private void requestExactAlarmPermission() {

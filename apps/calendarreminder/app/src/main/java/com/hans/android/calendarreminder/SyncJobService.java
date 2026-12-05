@@ -10,7 +10,7 @@ import android.content.Context;
 public final class SyncJobService extends JobService {
     private static final int PERIODIC_ID=13011;
     private static final int IMMEDIATE_ID=13012;
-    private volatile boolean stopped=false;
+    private final java.util.concurrent.ConcurrentHashMap<Integer,java.util.concurrent.atomic.AtomicBoolean> activeJobs=new java.util.concurrent.ConcurrentHashMap<>();
 
     public static void ensurePeriodic(Context c) {
         if(!new CalendarStore(c).liveEnabled()) return;
@@ -36,17 +36,21 @@ public final class SyncJobService extends JobService {
 
     @Override public boolean onStartJob(JobParameters params) {
         if(!new CalendarStore(this).liveEnabled()) return false;
-        stopped=false;
-        new Thread(() -> {
-            SyncEngine.run(getApplicationContext());
-            if(!stopped) jobFinished(params,false);
+        java.util.concurrent.atomic.AtomicBoolean running=new java.util.concurrent.atomic.AtomicBoolean(true);
+        activeJobs.put(params.getJobId(),running);
+        new Thread(()->{
+            try { SyncEngine.run(getApplicationContext()); }
+            finally {
+                activeJobs.remove(params.getJobId(),running);
+                if(running.get()) jobFinished(params,false);
+            }
         },"raspi-calendar-sync").start();
         return true;
     }
     @Override public boolean onStopJob(JobParameters params) {
-        stopped=true;
-        // Stopping a network job does not cancel a running socket immediately;
-        // the bounded network timeouts and next periodic sync provide recovery.
+        java.util.concurrent.atomic.AtomicBoolean running=activeJobs.remove(params.getJobId());
+        if(running!=null) running.set(false);
+        // The bounded network operation cannot finish another concurrent job.
         return true;
     }
 }

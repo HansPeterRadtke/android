@@ -29,6 +29,19 @@ public final class ReminderScheduler {
         }
     }
 
+    static boolean notificationsAllowed(Context c) {
+        if(android.os.Build.VERSION.SDK_INT>=33 &&
+            c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                !=android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
+        NotificationManager manager=(NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if(manager==null || !manager.areNotificationsEnabled()) return false;
+        if(android.os.Build.VERSION.SDK_INT>=26) {
+            NotificationChannel ch=manager.getNotificationChannel(CHANNEL);
+            return ch!=null && ch.getImportance()!=NotificationManager.IMPORTANCE_NONE;
+        }
+        return true;
+    }
+
     static boolean exactAvailable(Context c) {
         AlarmManager am=(AlarmManager)c.getSystemService(Context.ALARM_SERVICE);
         return Build.VERSION.SDK_INT<31 || am.canScheduleExactAlarms();

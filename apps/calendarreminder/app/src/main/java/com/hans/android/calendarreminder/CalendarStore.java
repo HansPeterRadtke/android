@@ -35,6 +35,13 @@ public final class CalendarStore {
     String lastError() { return prefs.getString("lastError",""); }
     String remoteSync() { return prefs.getString("remoteSync",""); }
     String lastRevision() { return prefs.getString("lastRevision",""); }
+    boolean hasSnapshot() { return data.getBaseFile().isFile(); }
+
+    void recordUnchangedCheck(JSONObject response) {
+        prefs.edit().putLong("lastSuccessMs",System.currentTimeMillis())
+            .putString("remoteSync",response.optString("lastSync",""))
+            .remove("lastError").apply();
+    }
     boolean liveEnabled() { return prefs.getBoolean("liveEnabled",true); }
     void setLiveEnabled(boolean enabled) {
         prefs.edit().putBoolean("liveEnabled",enabled).apply();

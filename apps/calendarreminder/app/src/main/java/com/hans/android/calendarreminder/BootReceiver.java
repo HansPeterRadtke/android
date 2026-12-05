@@ -9,7 +9,8 @@ public final class BootReceiver extends BroadcastReceiver {
         ReminderScheduler.ensureChannel(context);
         ReminderScheduler.scheduleAll(context);
         SyncJobService.ensurePeriodic(context);
-        // JobScheduler refreshes silently; no foreground-service notification.
-        LiveSyncService.stop(context);
+        // Restore remote refreshes and locally scheduled appointment alarms.
+        // This requires no long-running background service or tray entry.
+        FastSyncReceiver.schedule(context);
     }
 }
