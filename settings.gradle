@@ -40,3 +40,6 @@ project(':apps:voiceagent').projectDir = file('apps/voiceagent/app')
 
 include ':apps:calendarreminder'
 project(':apps:calendarreminder').projectDir = file('apps/calendarreminder/app')
+
+include ':apps:adaptivekeyboard'
+project(':apps:adaptivekeyboard').projectDir = file('apps/adaptivekeyboard/app')

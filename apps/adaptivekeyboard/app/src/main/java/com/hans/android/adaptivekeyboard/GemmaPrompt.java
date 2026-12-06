@@ -1,0 +1,164 @@
+package com.hans.android.adaptivekeyboard;
+
+import java.util.*;
+import java.text.Normalizer;
+
+/** Pure policy: completed context, active word, small evidence list. The
+ * fragment is a decoding constraint, not a repeatedly rewritten instruction.
+ * Keep raw text last so the base (not instruction-tuned) model continues it.
+ */
+final class GemmaPrompt {
+    static final int MAX_CHARS=1600, MAX_HISTORY=8, MAX_CANDIDATES=12;
+    static final class Evidence {
+        final String word;final int typed,selected,pair,triple,choices;
+        final double recent;
+        Evidence(String w,int t,int s,int p,int tr,int c,double r){
+            word=w;typed=t;selected=s;pair=p;triple=tr;choices=c;recent=r;
+        }
+        int count(){return Math.max(Math.max(typed,selected),Math.max(pair,triple));}
+        int contextualCount(){return triple>0?triple:pair;}
+        double bonus(){return Math.min(7,Math.log1p(count())*.6+
+            Math.log1p(contextualCount())*1.6+Math.log1p(choices)*.7+recent);}
+    }
+    static final class ScoredWord {
+        final String word;final double logProbability;
+        ScoredWord(String w,double p){word=w;logProbability=p;}
+    }
+    static final class Request {
+        final String prompt,completed,fragment;
+        final List<Evidence> evidence;final List<String> candidates;
+        Request(String p,String c,String f,List<Evidence> e,List<String> words){
+            prompt=p;completed=c;fragment=f;evidence=e;candidates=words;
+        }
+    }
+    private static String norm(String s){return TextContext.normalize(Normalizer.normalize(s,Normalizer.Form.NFC));}
+    static String lastSentences(String text){
+        // Walk back over two previous sentence boundaries. A final delimiter
+        // is not a new nonempty sentence; retain three actual text sentences.
+        String s=text==null?"":trimTrailing(text);
+        int end=s.length(), cut=0, boundaries=0;
+        while(end>0&&boundaries<3){
+            int k=GrammarTokens.lastSentenceStart(s.substring(0,end));
+            if(k<=0)break;
+            boolean hasText=false;
+            for(int i=k;i<end;i++)if(Character.isLetterOrDigit(s.charAt(i))){hasText=true;break;}
+            if(hasText){
+                boundaries++;if(boundaries==3){cut=k;break;}
+            }
+            end=k-1;
+            // "!!!!" and "?!" are a single sentence boundary, not a series
+            // of empty sentences. Skip the entire run while walking backward.
+            while(end>0&&".!?\n\r".indexOf(s.charAt(end-1))>=0)end--;
+        }
+        int limited=Math.max(cut,s.length()-MAX_CHARS);
+        if(limited>cut){
+            int at=limited;
+            while(at<s.length()&&!Character.isWhitespace(s.charAt(at)))at++;
+            if(at<s.length())limited=at+1;
+            if(limited<s.length()&&Character.isLowSurrogate(s.charAt(limited)))limited++;
+        }
+        int start=Math.min(s.length(),limited);
+        while(start<s.length()&&Character.isWhitespace(s.charAt(start)))start++;
+        return s.substring(start);
+    }
+    private static String trimTrailing(String s){
+        int n=s.length();
+        while(n>0&&Character.isWhitespace(s.charAt(n-1)))n--;
+        return s.substring(0,n);
+    }
+    static Request request(String before,String fragment,List<Evidence> evidence,List<String> candidates){
+        String text=before==null?"":before;
+        String f=fragment==null?"":fragment;
+        // Never subtract a guessed prefix from a mismatched editor snapshot.
+        String completed=text.endsWith(f)?text.substring(0,text.length()-f.length()):text;
+        completed=lastSentences(completed);
+        List<Evidence> safe=new ArrayList<>();
+        Set<String> seen=new HashSet<>();
+        for(Evidence e:evidence){
+            if(safe.size()>=MAX_HISTORY)break;
+            if(PersonalNextWords.valid(e.word)&&e.count()>0&&seen.add(norm(e.word)))safe.add(e);
+        }
+        String prompt=completed;
+        if(!safe.isEmpty()&&!completed.isEmpty()){
+            StringBuilder p=new StringBuilder("Predict the next single word. Previously used candidate words and frequencies: ");
+            for(Evidence e:safe){
+                if(p.charAt(p.length()-1)!=' ')p.append(", ");
+                p.append(e.word).append('=').append(e.contextualCount()>0?e.contextualCount():e.count());
+            }
+            prompt=p.append(". Text: ").append(completed).toString();
+        }
+        List<String> words=new ArrayList<>();Set<String> cs=new HashSet<>();
+        // Context-specific history is preserved separately. Provide remaining
+        // known spellings and likely typo corrections to the native scorer.
+        for(Evidence e:safe)if(compatible(e.word,f)&&cs.add(norm(e.word)))words.add(e.word);
+        for(String w:candidates){
+            if(words.size()>=MAX_CANDIDATES)break;
+            if(PersonalNextWords.valid(w)&&compatible(w,f)&&cs.add(norm(w)))words.add(w);
+        }
+        return new Request(prompt,completed,f,Collections.unmodifiableList(safe),Collections.unmodifiableList(words));
+    }
+    static boolean exact(String word,String prefix){return norm(word).startsWith(norm(prefix));}
+    static boolean compatible(String word,String prefix){
+        if(exact(word,prefix))return true;
+        String p=norm(prefix),w=norm(word);
+        if(p.length()<3||p.length()>24)return false;
+        for(int n=Math.max(1,p.length()-1);n<=Math.min(w.length(),p.length()+1);n++)
+            if(oneEdit(p,w.substring(0,n)))return true;
+        return false;
+    }
+    static boolean oneEdit(String a,String b){
+        if(Math.abs(a.length()-b.length())>1)return false;
+        int i=0,j=0,k=0;
+        while(i<a.length()&&j<b.length()){
+            if(a.charAt(i)==b.charAt(j)){i++;j++;continue;}
+            if(++k>1)return false;
+            if(a.length()>b.length())i++;
+            else if(a.length()<b.length())j++;
+            else if(i+1<a.length()&&j+1<b.length()&&a.charAt(i)==b.charAt(j+1)&&a.charAt(i+1)==b.charAt(j)){i+=2;j+=2;}
+            else{i++;j++;}
+        }
+        return k+(a.length()-i)+(b.length()-j)<=1;
+    }
+    /** Strict priority for observed context. Global usage is a bounded prior
+     * on complete-word log scores; typo alternatives require explicit tap. */
+    static List<String> merge(List<String> confirmed,List<ScoredWord> generated,
+                              Request request,List<String> fallback,int limit){
+        List<String> out=new ArrayList<>();Set<String> seen=new HashSet<>();
+        for(String w:confirmed)add(out,seen,w,limit);
+        Map<String,Evidence> usage=new HashMap<>();
+        for(Evidence e:request.evidence)usage.put(norm(e.word),e);
+        Map<String,Double> scores=new HashMap<>();Map<String,String> forms=new HashMap<>();
+        for(ScoredWord w:generated){
+            if(!PersonalNextWords.valid(w.word)||!compatible(w.word,request.fragment))continue;
+            String key=norm(w.word);
+            // Do not accept an arbitrary generated misspelling: fuzzy paths
+            // must originate from a real personal or lexical candidate.
+            if(!exact(w.word,request.fragment)&&request.candidates.stream().noneMatch(c->norm(c).equals(key)))continue;
+            double prior=usage.containsKey(key)?usage.get(key).bonus():0;
+            double score=w.logProbability+prior-(exact(w.word,request.fragment)?0:2.0);
+            if(!scores.containsKey(key)||scores.get(key)<score){scores.put(key,score);forms.put(key,w.word);}
+        }
+        List<String> ranked=new ArrayList<>(scores.keySet());
+        ranked.sort((a,b)->{int k=Double.compare(scores.get(b),scores.get(a));return k==0?a.compareTo(b):k;});
+        for(String key:ranked)add(out,seen,forms.get(key),limit);
+        for(Evidence e:request.evidence)if(compatible(e.word,request.fragment))add(out,seen,e.word,limit);
+        for(String w:fallback)if(compatible(w,request.fragment)||TokenHistory.isSymbol(w))add(out,seen,w,limit);
+        // Keep a personally learned matching word reachable in a new
+        // context even when its token path is unknown to the model.
+        if(!request.fragment.isEmpty()&&confirmed.size()<limit){
+            Evidence best=null;boolean found=false;
+            for(Evidence e:request.evidence)if(exact(e.word,request.fragment)){
+                if(seen.contains(norm(e.word)))found=true;
+                if(best==null||e.bonus()>best.bonus())best=e;
+            }
+            if(!found&&best!=null){
+                if(out.size()>=limit)out.remove(out.size()-1);
+                out.add(best.word);
+            }
+        }
+        return out;
+    }
+    private static void add(List<String> out,Set<String> seen,String w,int limit){
+        if(out.size()<limit&&w!=null&&!w.isEmpty()&&seen.add(norm(w)))out.add(w);
+    }
+}

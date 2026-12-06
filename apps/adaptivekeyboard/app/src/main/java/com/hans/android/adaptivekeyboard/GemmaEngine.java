@@ -1,0 +1,65 @@
+package com.hans.android.adaptivekeyboard;
+
+import android.util.Log;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/** Thread-confined native engine. The model stays mapped across keystrokes.
+ * No cloud inference, no prompt logging, no model-generated learning events. */
+final class GemmaEngine implements AutoCloseable {
+    private long handle;
+    private boolean failed;
+    private long editorEpoch=-1;
+    static volatile String runtimeStatus="Noch nicht gestartet";
+    private static boolean loadLibrary(){
+        try{System.loadLibrary("kontextgemma");return true;}
+        catch(UnsatisfiedLinkError|SecurityException e){Log.w("KeyboardGemma","Native runtime unavailable");return false;}
+    }
+    private static final class Runtime {static final boolean AVAILABLE=loadLibrary();}
+    private static byte[] utf8(String value){return value.getBytes(StandardCharsets.UTF_8);}
+    boolean ready(File file){
+        if(file==null||failed||!Runtime.AVAILABLE)return false;
+        if(handle!=0)return true;
+        try{
+            long t=System.nanoTime();
+            handle=nativeOpen(utf8(file.getAbsolutePath()),Math.min(3,java.lang.Runtime.getRuntime().availableProcessors()));
+            failed=handle==0;
+            runtimeStatus=failed?"Laufzeit nicht verfügbar":"Lokale Laufzeit bereit";
+            if(!failed)Log.i("KeyboardGemma","Local runtime loaded in "+((System.nanoTime()-t)/1000000)+" ms");
+            return !failed;
+        }catch(RuntimeException|LinkageError e){failed=true;return false;}
+    }
+    List<GemmaPrompt.ScoredWord> predict(File file,GemmaPrompt.Request request,int count,
+                                         long epoch,List<String> confirmed){
+        if(!ready(file))return Collections.emptyList();
+        try{
+            if(editorEpoch!=epoch){clear();editorEpoch=epoch;}
+            java.util.Set<String> already=new java.util.HashSet<>();
+            for(String word:confirmed)already.add(TextContext.normalize(word));
+            List<String> scoring=new ArrayList<>();
+            for(String word:request.candidates)if(!already.contains(TextContext.normalize(word)))scoring.add(word);
+            byte[][] choices=new byte[scoring.size()][];
+            for(int i=0;i<choices.length;i++)choices[i]=utf8(scoring.get(i));
+            byte[][] raw=nativePredict(handle,utf8(request.prompt),utf8(request.fragment),choices,count);
+            List<GemmaPrompt.ScoredWord> result=new ArrayList<>();
+            if(raw==null)return result;
+            for(byte[] b:raw){
+                String s=new String(b,StandardCharsets.UTF_8);int split=s.lastIndexOf('\t');
+                if(split<=0)continue;
+                String word=s.substring(0,split);double score=Double.parseDouble(s.substring(split+1));
+                if(PersonalNextWords.valid(word)&&Double.isFinite(score))
+                    result.add(new GemmaPrompt.ScoredWord(word,score));
+            }
+            return result;
+        }catch(RuntimeException|LinkageError e){Log.w("KeyboardGemma","Inference unavailable");close();failed=true;return Collections.emptyList();}
+    }
+    void clear(){if(handle!=0)nativeClear(handle);editorEpoch=-1;}
+    @Override public void close(){if(handle!=0){nativeClose(handle);handle=0;}editorEpoch=-1;failed=false;runtimeStatus="Noch nicht gestartet";}
+    private static native long nativeOpen(byte[] path,int threads);
+    private static native byte[][] nativePredict(long handle,byte[] prompt,byte[] fragment,byte[][] candidates,int limit);
+    private static native void nativeClear(long handle);
+    private static native void nativeClose(long handle);
+}
