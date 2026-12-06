@@ -52,32 +52,51 @@ public class GemmaPromptTest {
     @Test public void confirmedHistoryCannotBeDisplaced(){
         GemmaPrompt.Request r=GemmaPrompt.request("Please deploy nx","nx",
             Arrays.asList(ev("NXQ",90,20),ev("NXR",3,1)),Collections.emptyList());
-        List<String> merged=GemmaPrompt.merge(Collections.singletonList("NXQ"),
-            Arrays.asList(new GemmaPrompt.ScoredWord("NXR",-1),
-                new GemmaPrompt.ScoredWord("nxother",-.1),new GemmaPrompt.ScoredWord("wrong",0)),
-            r,Collections.emptyList(),6);
-        assertEquals("NXQ",merged.get(0));
-        assertTrue(merged.contains("NXR"));
-        assertTrue(merged.contains("nxother"));
-        assertFalse(merged.contains("wrong"));
+        List<String> upper=Arrays.asList("NXQ","NXName","NXOther");
+        List<String> lower=GemmaPrompt.rankGenerated(upper,
+            Arrays.asList(new GemmaPrompt.ScoredWord("nxq",0),
+                new GemmaPrompt.ScoredWord("NXR",-1),
+                new GemmaPrompt.ScoredWord("nxproject",-.1),new GemmaPrompt.ScoredWord("wrong",0)),r,3);
+        assertEquals(Arrays.asList("nxproject","NXR"),lower);
+        assertEquals(Arrays.asList("NXQ","NXName","NXOther","nxproject","NXR",""),
+            SuggestionSlots.compose(upper,lower));
     }
     @Test public void modelCanAddWordNeverSeenBefore(){
         GemmaPrompt.Request r=GemmaPrompt.request("I need a scr","scr",
             Collections.singletonList(ev("screw",7,1)),Arrays.asList("screw","scraper"));
-        List<String> merged=GemmaPrompt.merge(Collections.singletonList("screw"),
-            Collections.singletonList(new GemmaPrompt.ScoredWord("screwdriver",-1)),r,Collections.emptyList(),6);
-        assertEquals(Arrays.asList("screw","screwdriver"),merged);
+        List<String> lower=GemmaPrompt.rankGenerated(Collections.singletonList("screw"),
+            Collections.singletonList(new GemmaPrompt.ScoredWord("screwdriver",-1)),r,3);
+        assertEquals(Collections.singletonList("screwdriver"),lower);
+        assertEquals(Arrays.asList("screw","","","screwdriver","",""),
+            SuggestionSlots.compose(Collections.singletonList("screw"),lower));
+    }
+    @Test public void lowerRowNeverBackfillsWithUnscoredPersonalCandidates(){
+        GemmaPrompt.Request r=GemmaPrompt.request("Please deploy nx","nx",
+            Arrays.asList(ev("NXQ",90,20),ev("NXR",3,1)),Arrays.asList("NXQ","NXR"));
+        assertTrue(GemmaPrompt.rankGenerated(Collections.emptyList(),Collections.emptyList(),r,3).isEmpty());
+        List<String> lower=GemmaPrompt.rankGenerated(Collections.emptyList(),
+            Arrays.asList(new GemmaPrompt.ScoredWord("NXQ",-10),new GemmaPrompt.ScoredWord("NXR",-1)),r,3);
+        assertEquals(Arrays.asList("NXR","NXQ"),lower);
     }
     @Test public void fuzzyCorrectionsMustHaveARealCandidate(){
         GemmaPrompt.Request r=GemmaPrompt.request("I need a scredriver","scredriver",
             Collections.emptyList(),Collections.singletonList("screwdriver"));
-        List<String> merged=GemmaPrompt.merge(Collections.emptyList(),
+        List<String> lower=GemmaPrompt.rankGenerated(Collections.emptyList(),
             Arrays.asList(new GemmaPrompt.ScoredWord("screwdriver",-2),
                 new GemmaPrompt.ScoredWord("scredrivers",-1),
-                new GemmaPrompt.ScoredWord("scredrivxr",-1)),r,Collections.emptyList(),6);
-        assertTrue(merged.contains("screwdriver"));
-        assertTrue(merged.contains("scredrivers")); // exact typed prefix
-        assertFalse(merged.contains("scredrivxr"));
+                new GemmaPrompt.ScoredWord("scredrivxr",-1)),r,3);
+        assertTrue(lower.contains("screwdriver"));
+        assertTrue(lower.contains("scredrivers"));
+        assertFalse(lower.contains("scredrivxr"));
+    }
+    @Test public void invalidScoresAndDuplicatesNeverConsumeLowerSlots(){
+        GemmaPrompt.Request r=GemmaPrompt.request("I need a ","",Collections.emptyList(),Collections.emptyList());
+        List<String> lower=GemmaPrompt.rankGenerated(Arrays.asList("screw","tool","hammer"),
+            Arrays.asList(new GemmaPrompt.ScoredWord("Screw",0),new GemmaPrompt.ScoredWord("wrench",-3),
+                new GemmaPrompt.ScoredWord("WRENCH",-4),new GemmaPrompt.ScoredWord("pliers",-2),
+                new GemmaPrompt.ScoredWord("chisel",-1),new GemmaPrompt.ScoredWord("saw",Double.NaN),
+                new GemmaPrompt.ScoredWord("other",-9)),r,3);
+        assertEquals(Arrays.asList("chisel","pliers","wrench"),lower);
     }
     @Test public void currentStatisticsAreRetrievedWithoutMutatingCounts(){
         PredictionModel m=new PredictionModel();

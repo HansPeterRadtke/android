@@ -83,14 +83,12 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     private int uiKeyCount,uiSelectionUpdates,uiSnapshotCount;
     private int lastCandidateRevision=-1;
     private long uiSnapshotTotalNs,uiSnapshotMaxNs;
-    private static final int REFRESH_DELAY_MS=55,NEURAL_DELAY_MS=140;
+    private static final int REFRESH_DELAY_MS=55;
     // Gemma is acquired separately from the APK and remains CPU-local.
     private final GemmaEngine gemma=new GemmaEngine();
     private GemmaModelStore gemmaStore;
     private Runnable gemmaReady;
     private volatile long gemmaEditorEpoch;
-    private volatile ChimeEnglish neuralModel;
-    private volatile GermanNextWord germanNeuralModel;
     private volatile GermanCaseModel germanCaseModel;
     private volatile int predictionRevision=0;
     private boolean manualShiftPending=false;
@@ -229,38 +227,18 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 android.util.Log.w("KontextTastatur","Optional sentence association data unavailable",problem);
             }
             handler.post(() -> {if(active==this)refreshSuggestions();});
-            ChimeEnglish englishModel=null;
-            GermanNextWord germanModel=null;
+            // The lower row is Gemma-only. Do not initialize the superseded
+            // tiny neural models or use them to populate either row.
             GermanCaseModel caseModel=null;
-            try(java.io.InputStream modelStream=getAssets().open("chime_en.ltc")) {
-                englishModel=new ChimeEnglish(modelStream);
-            } catch(Exception ex) {
-                android.util.Log.e("KontextTastatur","Optional offline English neural model not available",ex);
-            }
-            final ChimeEnglish ready=englishModel;
-            if (ready != null) handler.post(() -> {
-                if (active != this) return;
-                neuralModel = ready;
-                refreshSuggestions();
-            });
-            try(java.io.InputStream modelStream=getAssets().open("german_next_word.nwp")) {
-                germanModel=new GermanNextWord(modelStream);
-            } catch(Exception ex) {
-                android.util.Log.e("KontextTastatur","Optional offline German neural model not available",ex);
-            }
             try(java.io.InputStream caseStream=getAssets().open("de_word_case.gcase")) {
                 caseModel=new GermanCaseModel(caseStream);
             } catch(Exception ex) {
                 android.util.Log.e("KontextTastatur","German corpus capitalization unavailable",ex);
             }
             final GermanCaseModel caseReady=caseModel;
-            final GermanNextWord germanReady=germanModel;
-            // The same German candidate can be a noun or a verb. Apply its
-            // contextual spelling from the first neural result onward.
             handler.post(() -> {
-                if (active != this) return;
-                germanCaseModel = caseReady;
-                germanNeuralModel = germanReady;
+                if(active!=this)return;
+                germanCaseModel=caseReady;
                 refreshSuggestions();
             });
             PredictionModel readyPredictor=new PredictionModel();
@@ -294,10 +272,6 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                         refreshSuggestions();
                         android.util.Log.i("KontextTastatur","Offline language model ready: "+
                             loaded.size()+" ngrams, "+readyPredictor.size()+" words");
-                        if(ready!=null)android.util.Log.i("KontextTastatur",
-                            "Offline English Chime neural model ready: "+ready.vocabularySize());
-                        if(germanReady!=null)android.util.Log.i("KontextTastatur",
-                            "Offline German neural model ready: "+germanReady.vocabularySize());
                         if(caseReady!=null)android.util.Log.i("KontextTastatur",
                             "Offline German context casing ready: "+caseReady.wordCount());
                     }));
@@ -329,7 +303,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         neuralWorker.execute(gemma::close);
         neuralWorker.shutdown();
         fastPredictWorker.shutdownNow();
-        neuralModel=null;germanNeuralModel=null;germanCaseModel=null;
+        germanCaseModel=null;
         englishPhrases=null;germanPhrases=null;englishSemantics=null;
         modelCatchup.clear();modelCatchupEnabled=false;
         tokenCatchup.clear();tokenHistoryReady=false;
@@ -441,25 +415,6 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     }
     private boolean neuralEnabled() {
         return getSharedPreferences("keyboard_settings",0).getBoolean("neural_predictions",true);
-    }
-    private Map<String,Double> germanNeuralScores(List<GermanNextWord.Candidate> candidates) {
-        Map<String,Double> result=new HashMap<>();
-        int limit=Math.min(20,candidates.size());
-        for(int i=0;i<limit;i++) {
-            String word=TextContext.normalize(candidates.get(i).word);
-            if(!word.isEmpty() && Character.isLetter(word.charAt(0)))
-                result.put(word,Math.max(1,60.0-3.2*i));
-        }
-        return result;
-    }
-    private Map<String,Double> neuralScores(List<ChimeEnglish.Candidate> candidates) {
-        Map<String,Double> result=new HashMap<>();
-        for(int i=0;i<candidates.size();i++) {
-            String token=TextContext.normalize(candidates.get(i).word);
-            if(!token.isEmpty() && Character.isLetter(token.charAt(0)))
-                result.put(token,Math.max(0,43.0-3.5*i));
-        }
-        return result;
     }
     private int dp(float v) {return (int)(getResources().getDisplayMetrics().density*v+0.5f);}
     private GradientDrawable background(int color) {
@@ -896,6 +851,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     private void showPendingWordControls(int revision) {
         if(revision!=predictionRevision)return;
         lastCandidateRevision=revision;
+        lastRankedSuggestionWords=Collections.emptyList();
+        lastSuggestionPrefix="";lastSuggestionBefore="";
         String[] actions={"left","clipboard","right","emoji","gif","clipboard"};
         String[] names={"←","📋","→","☻","GIF","📋"};
         for(int i=0;i<suggestions.length;i++) {
@@ -987,13 +944,13 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             // Confirmed personal observations outrank token-history and model evidence.
             List<String> quickFirst=SuggestionMixer.personalAndSymbols(personalWords,
                 tokenChoices,6,filterPrefix);
-            final int personalCount=quickFirst.size();
             List<String> ranked=(snapshot.selection||insideWord)?Collections.emptyList():
                 SuggestionMixer.merge(quickFirst,
                     predictions.predict(context.prefix,context.previous,
                         context.beforePrevious,semanticScores,language,6),6,filterPrefix);
-            // Paint both rows with single-token recommendations immediately.
-            // Slower neural ranking may update all six asynchronously.
+            // Publish only the upper statistical row immediately. The lower
+            // row cannot contain a statistical prediction, even while waiting.
+            final List<String> statistical=SuggestionSlots.upper(ranked);
             handler.post(() -> {
                 if(active!=this || revision!=predictionRevision)return;
                 uiSnapshotCount++;uiSnapshotTotalNs+=took;
@@ -1005,90 +962,51 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 }
                 updateAutoShiftFromText(actualBefore);
                 restoreSecondRowClicks();
-                updateSuggestionButtons(ranked,context.prefix,before,false,revision);
+                updateSuggestionButtons(SuggestionSlots.compose(statistical,Collections.emptyList()),
+                    context.prefix,before,false,revision);
             });
             if(snapshot.selection || insideWord || revision!=predictionRevision)return;
-            if(!neuralEnabled() || personalCount>=6)return;
+            // Even six confirmed statistical choices cannot suppress the
+            // independent LLM row. Preserve punctuation-run behavior.
+            if(!neuralEnabled()||symbolPrefix)return;
             final java.io.File gemmaFile=gemmaStore==null?null:gemmaStore.file();
             final long epoch=gemmaEditorEpoch;
-            // Do not feed a symbol-run prefix into a lexical constraint. The
-            // existing observed punctuation ranking owns that state.
-            final GemmaPrompt.Request gemmaRequest;
-            if(gemmaFile!=null&&!symbolPrefix){
-                List<GemmaPrompt.Evidence> history=predictions.gemmaEvidence(
-                    context.prefix,context.previous,context.beforePrevious,language);
-                List<String> spellings=new ArrayList<>();
-                if(!context.prefix.isEmpty()){
-                    // Include explicit typo alternatives before less relevant
-                    // generic candidates, but never silently replace text.
-                    spellings.addAll(predictions.gemmaSpellingCandidates(context.prefix,
-                        context.previous,context.beforePrevious,language,4));
-                }
-                spellings.addAll(ranked);
-                gemmaRequest=GemmaPrompt.request(before,context.prefix,history,spellings);
-            }else gemmaRequest=null;
-            ChimeEnglish en=neuralModel;
-            GermanNextWord de=germanNeuralModel;
-            if(gemmaRequest==null&&(("en".equals(language)&&en==null)||("de".equals(language)&&de==null)))return;
+            if(gemmaFile==null)return;
+            List<GemmaPrompt.Evidence> history=predictions.gemmaEvidence(
+                context.prefix,context.previous,context.beforePrevious,language);
+            List<String> spellings=new ArrayList<>();
+            if(!context.prefix.isEmpty())
+                spellings.addAll(predictions.gemmaSpellingCandidates(context.prefix,
+                    context.previous,context.beforePrevious,language,4));
+            spellings.addAll(ranked);
+            final GemmaPrompt.Request gemmaRequest=GemmaPrompt.request(before,context.prefix,history,spellings);
             handler.post(() -> {
                 if(revision!=predictionRevision)return;
                 scheduledNeural=() -> {
                     if(revision!=predictionRevision)return;
                     neuralWorker.execute(() -> {
                         if(revision!=predictionRevision||!neuralEnabled()||epoch!=gemmaEditorEpoch)return;
-                        if(gemmaRequest!=null){
-                            long start=android.os.SystemClock.elapsedRealtimeNanos();
-                            List<GemmaPrompt.ScoredWord> generated=gemma.predict(gemmaFile,gemmaRequest,
-                                Math.min(9,6-personalCount+2),epoch,quickFirst);
-                            if(revision!=predictionRevision||epoch!=gemmaEditorEpoch)return;
-                            if(!generated.isEmpty()){
-                                List<String> mixed=GemmaPrompt.merge(quickFirst,generated,
-                                    gemmaRequest,ranked,6);
-                                android.util.Log.i("KeyboardGemma","Prediction candidates="+generated.size()+
-                                    " total_ms="+((android.os.SystemClock.elapsedRealtimeNanos()-start)/1000000));
-                                handler.post(()->{
-                                    if(active==this&&revision==predictionRevision&&epoch==gemmaEditorEpoch&&
-                                        !typingSensitive()&&!privateMode&&neuralEnabled()&&
-                                        KeyboardLayoutPolicy.predictsIn(mode)){
-                                        updateSuggestionButtons(mixed,context.prefix,before,false,revision);
-                                    }
-                                });
-                                return;
-                            }
-                        }
-                        // Existing tiny models are a fallback while downloading,
-                        // on unsupported hardware, or if Gemma has no candidate.
-                        if(("en".equals(language)&&en==null)||("de".equals(language)&&de==null))return;
-                        Map<String,Double> scores;
-                        try {
-                            scores="en".equals(language)?neuralScores(en.predict(before,20)):
-                                germanNeuralScores(de.predict(before,20));
-                        } catch(Exception error) {
-                            android.util.Log.w("KontextTastatur","Neural inference unavailable",error);
-                            return;
-                        }
-                        if(revision!=predictionRevision)return;
-                        Map<String,Double> evidence=new HashMap<>(semanticScores);
-                        if(semantics!=null) {
-                            List<String> neuralWords=new ArrayList<>(scores.keySet());
-                            for(Map.Entry<String,Double> item:semantics.scoreCandidates(before,neuralWords).entrySet())
-                                evidence.merge(item.getKey(),item.getValue(),Double::sum);
-                        }
-                        for(Map.Entry<String,Double> item:scores.entrySet())
-                            evidence.merge(item.getKey(),item.getValue(),Double::sum);
-                        List<String> mixed=SuggestionMixer.merge(quickFirst,
-                            predictions.predict(context.prefix,context.previous,
-                                context.beforePrevious,evidence,language,6),6,filterPrefix);
-                        handler.post(() -> {
-                            if(active==this&&revision==predictionRevision&&!typingSensitive()&&!privateMode &&
-                                KeyboardLayoutPolicy.predictsIn(mode)) {
-                                updateSuggestionButtons(mixed,context.prefix,before,false,revision);
+                        long start=android.os.SystemClock.elapsedRealtimeNanos();
+                        // Ask for six scored alternatives to allow exclusion of
+                        // the three words already displayed in the upper row.
+                        List<GemmaPrompt.ScoredWord> generated=gemma.predict(gemmaFile,gemmaRequest,
+                            6,epoch,statistical);
+                        if(revision!=predictionRevision||epoch!=gemmaEditorEpoch)return;
+                        List<String> lower=GemmaPrompt.rankGenerated(statistical,generated,
+                            gemmaRequest,SuggestionSlots.ROW_COUNT);
+                        android.util.Log.i("KeyboardGemma","Prediction candidates="+generated.size()+
+                            " lower="+lower.size()+" total_ms="+
+                            ((android.os.SystemClock.elapsedRealtimeNanos()-start)/1000000));
+                        handler.post(()->{
+                            if(active==this&&revision==predictionRevision&&epoch==gemmaEditorEpoch&&
+                                !typingSensitive()&&!privateMode&&neuralEnabled()&&
+                                KeyboardLayoutPolicy.predictsIn(mode)){
+                                updateLlmRow(lower,revision);
                             }
                         });
                     });
                 };
-                handler.postDelayed(scheduledNeural,
-                    gemmaRequest!=null?25:context.prefix.isEmpty()?65:NEURAL_DELAY_MS);
+                handler.postDelayed(scheduledNeural,25);
             });
         });
     }
@@ -1100,11 +1018,27 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(suggestions[0]==null)return;
         lastRankedSuggestionWords=new ArrayList<>(ranked);
         lastSuggestionPrefix=prefix;lastSuggestionBefore=before;
+        renderSuggestionPositions(0,SuggestionSlots.COUNT,capital);
+    }
+
+    /** The asynchronous LLM completion must never re-render the upper row.
+     * Its words, buttons, actions and capitalization remain exactly as shown. */
+    private void updateLlmRow(List<String> lower,int revision) {
+        if(revision!=predictionRevision||lastCandidateRevision!=revision||
+            lastRankedSuggestionWords.size()!=SuggestionSlots.COUNT||suggestions[3]==null)return;
+        List<String> upper=new ArrayList<>(lastRankedSuggestionWords.subList(0,SuggestionSlots.ROW_COUNT));
+        lastRankedSuggestionWords=SuggestionSlots.compose(upper,lower);
+        renderSuggestionPositions(SuggestionSlots.ROW_COUNT,SuggestionSlots.COUNT,false);
+    }
+
+    private void renderSuggestionPositions(int first,int end,boolean capital) {
+        List<String> ranked=lastRankedSuggestionWords;
+        String prefix=lastSuggestionPrefix,before=lastSuggestionBefore;
         String language=LanguageContext.detect(before,predictions);
         GermanCaseModel casing=germanCaseModel;
-        for(int position=0;position<suggestions.length;position++) {
+        for(int position=first;position<end;position++) {
             int rankedPosition=SuggestionSlots.rankForPosition(position);
-            if(rankedPosition>=ranked.size()) {
+            if(rankedPosition>=ranked.size()||ranked.get(rankedPosition).isEmpty()) {
                 visibleWords[position]="";continue;
             }
             String candidate=CommonLexiconCase.canonical(ranked.get(rankedPosition),language);
@@ -1121,12 +1055,13 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             // to the entire suggestion. Never change the stored word counts.
             visibleWords[position]=shiftController.applyWord(natural,prefix);
         }
-        for(int i=0;i<suggestions.length;i++) {
+        for(int i=first;i<end;i++) {
             String value=visibleWords[i];
             if(!value.isEmpty()) {
                 wordActions[i]=null;
                 suggestions[i].setText(value);
-                suggestions[i].setContentDescription("Wortvorschlag: "+value);
+                suggestions[i].setContentDescription("Wortvorschlag: "+value+
+                    (i<SuggestionSlots.ROW_COUNT?" (Statistik)":" (LLM)"));
                 suggestions[i].setEnabled(true);
             } else if(!typingSensitive() && !privateMode && KeyboardLayoutPolicy.predictsIn(mode)) {
                 String[] actions={"left","clipboard","right","emoji","gif","clipboard"};
@@ -1139,6 +1074,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 wordActions[i]=null;
                 suggestions[i].setText(i==1?(sensitive?"Privates Feld":
                     privateMode?"Privatmodus":""):"");
+                suggestions[i].setContentDescription(suggestions[i].getText());
                 suggestions[i].setEnabled(false);
             }
         }

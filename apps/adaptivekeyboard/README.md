@@ -1,6 +1,33 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.33.0 — Gemma on-device prediction (December 6, 2026)
+## Current version 0.34.0 — independent statistical and LLM rows (December 6, 2026)
+
+The owner's explicit row-separation requirement supersedes the combined ranking
+described in the version 0.33 history below. The upper three slots use the
+existing statistical engine only, with confirmed personal usage prioritized.
+The lower three slots use only Gemma-scored candidates, conditioned on the
+existing compact statistical context. They are ranked by model score with the
+existing typo penalty, and exclude words already shown above. A completed
+asynchronous inference updates only the lower row, never the upper buttons.
+Even six available personal candidates cannot suppress the LLM row. If Gemma
+is unavailable, disabled, or cannot find enough credible candidates, unfilled
+slots remain existing functional controls rather than statistical words or
+outputs from the previous small neural models. Punctuation handling,
+capitalization, spacing, privacy, the database schema and the model download
+identity are unchanged. The strongest candidate in each row remains centered.
+
+Acceptance: all 217 JVM tests passed, including source separation, missing
+candidates, duplicate prevention and independent ranking. Android API 34
+emulator upgraded in place and reused the checksum-verified model. Native
+bilingual inference found all seven expected targets among the top three
+model-scored words. Synthetic project abbreviation history retained its upper
+positions. The actual IME displayed three statistical words above three
+distinct Gemma words; tapping the lower-center word inserted it correctly.
+The emulator fixture and original default IME were restored. The initial
+UI-dump automation did not capture the keyboard; direct screen verification
+and a real tap succeeded. Physical handset latency is not yet verified.
+
+## Version 0.33.0 — Gemma on-device prediction (December 6, 2026)
 
 This section supersedes earlier prediction/runtime descriptions in the retained
 development history. The keyboard still provides six independent single-word or

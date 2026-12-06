@@ -53,7 +53,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                     List<GemmaPrompt.ScoredWord> words=e.predict(model,req,6,1,Collections.emptyList());
                     long elapsed=SystemClock.elapsedRealtime()-t;
                     if(words.isEmpty())throw new AssertionError("No native predictions for "+c[0]);
-                    List<String> ranked=GemmaPrompt.merge(Collections.emptyList(),words,req,Collections.emptyList(),6);
+                    List<String> ranked=GemmaPrompt.rankGenerated(Collections.emptyList(),words,req,3);
                     if(ranked.isEmpty())throw new AssertionError("No valid predictions");
                     for(String w:ranked)if(!GemmaPrompt.compatible(w,c[1]))throw new AssertionError("Invalid prefix: "+w);
                     boolean hit=ranked.stream().anyMatch(w->w.equalsIgnoreCase(c[2]));
@@ -65,9 +65,12 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                     new GemmaPrompt.Evidence("NXR",3,0,1,0,0,.1));
                 GemmaPrompt.Request req=GemmaPrompt.request("We reviewed the build. Please deploy nx","nx",evidence,Collections.emptyList());
                 List<GemmaPrompt.ScoredWord> words=e.predict(model,req,6,2,Arrays.asList("NXQ","NXR"));
-                List<String> ranked=GemmaPrompt.merge(Arrays.asList("NXQ","NXR"),words,req,Collections.emptyList(),6);
-                if(!ranked.subList(0,2).equals(Arrays.asList("NXQ","NXR")))throw new AssertionError("History priority violated");
-                report.append("Confirmed history priority: ").append(ranked).append('\n');
+                List<String> upper=Arrays.asList("NXQ","NXR");
+                List<String> lower=GemmaPrompt.rankGenerated(upper,words,req,3);
+                List<String> ranked=SuggestionSlots.compose(upper,lower);
+                if(!ranked.subList(0,3).equals(Arrays.asList("NXQ","NXR","")))throw new AssertionError("Row boundary violated");
+                for(String word:lower)if(words.stream().noneMatch(w->w.word.equals(word)))throw new AssertionError("Unscored lower row");
+                report.append("Independent rows: ").append(ranked).append('\n');
                 e.clear();
                 GemmaPrompt.Request next=GemmaPrompt.request("I want to drink some ","",Collections.emptyList(),Collections.emptyList());
                 if(e.predict(model,next,3,3,Collections.emptyList()).isEmpty())throw new AssertionError("Cache reset failed");

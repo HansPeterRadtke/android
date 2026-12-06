@@ -119,46 +119,30 @@ final class GemmaPrompt {
         }
         return k+(a.length()-i)+(b.length()-j)<=1;
     }
-    /** Strict priority for observed context. Global usage is a bounded prior
-     * on complete-word log scores; typo alternatives require explicit tap. */
-    static List<String> merge(List<String> confirmed,List<ScoredWord> generated,
-                              Request request,List<String> fallback,int limit){
-        List<String> out=new ArrayList<>();Set<String> seen=new HashSet<>();
-        for(String w:confirmed)add(out,seen,w,limit);
-        Map<String,Evidence> usage=new HashMap<>();
-        for(Evidence e:request.evidence)usage.put(norm(e.word),e);
-        Map<String,Double> scores=new HashMap<>();Map<String,String> forms=new HashMap<>();
+    /** Only actual model-scored candidates may occupy the LLM row.
+     * Statistics are already part of the prompt, never added as unscored
+     * lower-row fallback or used to displace an upper-row suggestion. */
+    static List<String> rankGenerated(List<String> statistics,List<ScoredWord> generated,
+                                      Request request,int limit){
+        Set<String> excluded=new HashSet<>();
+        for(String word:statistics)excluded.add(norm(word));
+        Map<String,Double> scores=new HashMap<>();
+        Map<String,String> forms=new HashMap<>();
         for(ScoredWord w:generated){
-            if(!PersonalNextWords.valid(w.word)||!compatible(w.word,request.fragment))continue;
+            if(!PersonalNextWords.valid(w.word)||!Double.isFinite(w.logProbability)||
+                !compatible(w.word,request.fragment))continue;
             String key=norm(w.word);
-            // Do not accept an arbitrary generated misspelling: fuzzy paths
-            // must originate from a real personal or lexical candidate.
+            if(excluded.contains(key))continue;
+            // Fuzzy alternatives require a real dictionary/history candidate.
+            // Exact-prefix open model generation remains unrestricted.
             if(!exact(w.word,request.fragment)&&request.candidates.stream().noneMatch(c->norm(c).equals(key)))continue;
-            double prior=usage.containsKey(key)?usage.get(key).bonus():0;
-            double score=w.logProbability+prior-(exact(w.word,request.fragment)?0:2.0);
+            double score=w.logProbability-(exact(w.word,request.fragment)?0:2.0);
             if(!scores.containsKey(key)||scores.get(key)<score){scores.put(key,score);forms.put(key,w.word);}
         }
         List<String> ranked=new ArrayList<>(scores.keySet());
         ranked.sort((a,b)->{int k=Double.compare(scores.get(b),scores.get(a));return k==0?a.compareTo(b):k;});
-        for(String key:ranked)add(out,seen,forms.get(key),limit);
-        for(Evidence e:request.evidence)if(compatible(e.word,request.fragment))add(out,seen,e.word,limit);
-        for(String w:fallback)if(compatible(w,request.fragment)||TokenHistory.isSymbol(w))add(out,seen,w,limit);
-        // Keep a personally learned matching word reachable in a new
-        // context even when its token path is unknown to the model.
-        if(!request.fragment.isEmpty()&&confirmed.size()<limit){
-            Evidence best=null;boolean found=false;
-            for(Evidence e:request.evidence)if(exact(e.word,request.fragment)){
-                if(seen.contains(norm(e.word)))found=true;
-                if(best==null||e.bonus()>best.bonus())best=e;
-            }
-            if(!found&&best!=null){
-                if(out.size()>=limit)out.remove(out.size()-1);
-                out.add(best.word);
-            }
-        }
+        List<String> out=new ArrayList<>();
+        for(String key:ranked){if(out.size()>=limit)break;out.add(forms.get(key));}
         return out;
-    }
-    private static void add(List<String> out,Set<String> seen,String w,int limit){
-        if(out.size()<limit&&w!=null&&!w.isEmpty()&&seen.add(norm(w)))out.add(w);
     }
 }

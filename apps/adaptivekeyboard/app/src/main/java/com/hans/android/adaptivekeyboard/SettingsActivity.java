@@ -59,7 +59,7 @@ public final class SettingsActivity extends Activity {
         layout=new LinearLayout(this); layout.setPadding(dp(22),dp(26),dp(22),dp(24));layout.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(layout); setContentView(scroll);
         label("KontextTastatur",24);
-        label("Deutsch QWERTZ. Sechs einzelne Wort- und Zeichen-Vorschläge in zwei Zeilen. Die stärksten Treffer stehen jeweils in der Mitte. Wortvorschläge fügen nur bei Bedarf vor dem nächsten Wort ein Leerzeichen ein; Satzzeichen werden direkt angefügt. Bestätigte Wörter und persönliche Leerzeichen-Gewohnheiten werden nur lokal gespeichert.",15);
+        label("Deutsch QWERTZ. Oben drei statistische Vorschläge, unten drei Gemma-LLM-Vorschläge. Die stärksten Treffer stehen jeweils in der Mitte. Wortvorschläge fügen nur bei Bedarf vor dem nächsten Wort ein Leerzeichen ein; Satzzeichen werden direkt angefügt. Bestätigte Wörter und persönliche Leerzeichen-Gewohnheiten werden nur lokal gespeichert.",15);
         action("1. Tastatur in Android aktivieren",() -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
         action("2. KontextTastatur auswählen",() -> {
             InputMethodManager imm=(InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -88,7 +88,7 @@ public final class SettingsActivity extends Activity {
         emailTest.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         layout.addView(emailTest,new LinearLayout.LayoutParams(-1,dp(52)));
         label("Neuronale Wortvorhersage (Deutsch und Englisch)",19);
-        label("Gemma 3 270M (Google, Q8): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (291,5 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die bisherigen kleinen Modelle bleiben als Offline-Ersatz verfügbar, solange Gemma noch nicht bereit ist.",14);
+        label("Gemma 3 270M (Google, Q8): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (291,5 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich Gemma-Vorschläge; freie Plätze bleiben Funktionsschaltflächen.",14);
         modelStore=GemmaModelStore.get(this);
         modelStatus=new TextView(this);modelStatus.setText(modelStore.status());layout.addView(modelStatus);
         modelDownload=new Button(this);modelDownload.setAllCaps(false);modelDownload.setText("Modell laden / fortsetzen");
