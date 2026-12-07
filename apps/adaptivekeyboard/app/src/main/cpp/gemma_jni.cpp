@@ -372,7 +372,7 @@ struct Engine {
                                 const std::vector<std::string>& candidates,int limit,
                                 const std::function<bool()>& current=[](){return true;},
                                 bool allowSymbols=false,const std::string& symbolPrefix="",
-                                const std::vector<std::string>& marks={}) {
+                                const std::vector<std::string>& marks={},bool retainSupplied=false) {
         metrics=Metrics{};
         auto totalStart=Clock::now();
         auto stage=totalStart;
@@ -489,7 +489,14 @@ struct Engine {
                 return !v.supplied&&v.score<floor;
             }),out.end());
         }
-        if(out.size()>size_t(limit))out.resize(limit);
+        if(out.size()>size_t(limit)){
+            std::vector<Result> extra;
+            if(retainSupplied)
+                for(size_t i=size_t(limit);i<out.size();++i)
+                    if(out[i].supplied)extra.push_back(out[i]);
+            out.resize(limit);
+            out.insert(out.end(),extra.begin(),extra.end());
+        }
         // Return independently scored symbols for final mixed-token ranking.
         // They do not consume the original six-word decoder result budget.
         out.insert(out.end(),symbolOut.begin(),symbolOut.end());
@@ -575,6 +582,29 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_com_hans_android_adaptivekeyboard
         };
         auto words=p->predict(bytes(env,prompt),bytes(env,fragment),read(candidates),
             std::clamp(int(limit),1,12),current,true,bytes(env,symbolPrefix),read(marks));
+        if(env->ExceptionCheck())return nullptr;
+        return output(env,words);
+    }catch(...){if(engine(ptr))engine(ptr)->clear();return env->ExceptionCheck()?nullptr:output(env,{});}
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL Java_com_hans_android_adaptivekeyboard_GemmaEngine_nativePredictAuthored(JNIEnv* env,jclass,jlong ptr,jbyteArray prompt,jbyteArray fragment,jobjectArray candidates,jbyteArray symbolPrefix,jobjectArray marks,jint limit,jboolean allowSymbols,jobject supplier){
+    try{
+        auto p=engine(ptr);if(!p||!supplier)return output(env,{});
+        jclass cls=env->GetObjectClass(supplier);
+        jmethodID method=env->GetMethodID(cls,"getAsBoolean","()Z");
+        env->DeleteLocalRef(cls);
+        if(!method)return nullptr;
+        auto current=[&](){return !env->ExceptionCheck()&&env->CallBooleanMethod(supplier,method)==JNI_TRUE&&!env->ExceptionCheck();};
+        auto read=[&](jobjectArray items){
+            std::vector<std::string> v;
+            if(items)for(int i=0;i<env->GetArrayLength(items)&&i<16;++i){
+                auto item=(jbyteArray)env->GetObjectArrayElement(items,i);
+                v.push_back(bytes(env,item));env->DeleteLocalRef(item);
+            }
+            return v;
+        };
+        auto words=p->predict(bytes(env,prompt),bytes(env,fragment),read(candidates),
+            std::clamp(int(limit),1,12),current,allowSymbols==JNI_TRUE,bytes(env,symbolPrefix),read(marks),true);
         if(env->ExceptionCheck())return nullptr;
         return output(env,words);
     }catch(...){if(engine(ptr))engine(ptr)->clear();return env->ExceptionCheck()?nullptr:output(env,{});}

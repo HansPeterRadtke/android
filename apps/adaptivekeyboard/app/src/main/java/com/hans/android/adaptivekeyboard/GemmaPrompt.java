@@ -198,6 +198,7 @@ final class GemmaPrompt {
      */
     static final int PERSONAL_CONTEXT_WINDOW=6;
     static final double REPETITION_STRENGTH=1.0;
+    static final double AUTHORED_STRENGTH=1.4;
     static final class Session {
         private PredictionModel owner;
         private long epoch=Long.MIN_VALUE;
@@ -299,6 +300,25 @@ final class GemmaPrompt {
         if(weight>0&&Math.abs(balance)>=.25*weight)return balance>0?"en":"de";
         return language;
     }
+    /** Offer the most relevant manually authored candidates to the real
+     * decoder, preserving its four fixed-path budget. No statistical-only
+     * candidate is displayed in the neural row. */
+    static Request authoredCandidates(PredictionModel model,Request r,Map<String,Double> prior,
+                                      List<String> upper){
+        if(prior.isEmpty()||!r.fragment.isEmpty())return r;
+        Set<String> excluded=new HashSet<>();
+        for(String w:upper)excluded.add(norm(w));
+        LinkedHashMap<String,String> words=new LinkedHashMap<>();
+        for(String key:prior.keySet()){
+            if(words.size()>=2)break;
+            String w=model.observedSurface(key);
+            if(!excluded.contains(key)&&PersonalNextWords.valid(w)&&compatible(w,r.fragment))
+                words.putIfAbsent(key,w);
+        }
+        for(String w:r.candidates)if(words.size()<MAX_CANDIDATES)words.putIfAbsent(norm(w),w);
+        return new Request(r.prompt,r.completed,r.fragment,r.evidence,
+            Collections.unmodifiableList(new ArrayList<>(words.values())),r.allowSymbols,r.symbolPrefix,r.symbolCandidates);
+    }
     static boolean exact(String word,String prefix){return norm(word).startsWith(norm(prefix));}
     static boolean compatible(String word,String prefix){
         if(exact(word,prefix))return true;
@@ -330,6 +350,11 @@ final class GemmaPrompt {
     }
     static List<String> rankGenerated(List<String> statistics,List<ScoredWord> generated,
                                       Request request,int limit,double repetitionStrength){
+        return rankGenerated(statistics,generated,request,limit,repetitionStrength,Collections.emptyMap(),0);
+    }
+    static List<String> rankGenerated(List<String> statistics,List<ScoredWord> generated,
+                                      Request request,int limit,double repetitionStrength,
+                                      Map<String,Double> authoredPrior,double priorStrength){
         Set<String> excluded=new HashSet<>();
         for(String word:statistics)excluded.add(norm(word));
         Map<String,Double> scores=new HashMap<>();
@@ -357,6 +382,8 @@ final class GemmaPrompt {
             if(!exact(w.word,request.fragment)&&request.candidates.stream().noneMatch(c->norm(c).equals(key)))continue;
             double score=w.logProbability-(exact(w.word,request.fragment)?0:2.0);
             if(repetitionStrength>0)score-=repetitionStrength*repetitionPenalty(request,w.word);
+            if(request.fragment.isEmpty()&&priorStrength>0)
+                score+=priorStrength*authoredPrior.getOrDefault(key,0.0);
             if(!scores.containsKey(key)||scores.get(key)<score){scores.put(key,score);forms.put(key,w.word);}
         }
         List<String> ranked=new ArrayList<>(scores.keySet());

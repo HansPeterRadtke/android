@@ -1008,6 +1008,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
             final GemmaPrompt.Request freshRequest=GemmaPrompt.naturalPersonalRequest(promptModel,before,context,history,spellings);
+            final Map<String,Double> authored=context.prefix.isEmpty()?
+                promptModel.authoredPrior(context.prefix,context.previous,context.beforePrevious):
+                Collections.emptyMap();
+            final boolean useAuthored=!authored.isEmpty();
             final long preparedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(revision!=predictionRevision)return;
@@ -1016,17 +1020,23 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                     neuralWorker.execute(() -> {
                         if(revision!=predictionRevision||!neuralEnabled()||epoch!=localModelEpoch)return;
                         long start=android.os.SystemClock.elapsedRealtimeNanos();
-                        final GemmaPrompt.Request localModelRequest=promptSession.stabilize(
+                        final GemmaPrompt.Request stableRequest=promptSession.stabilize(
                             promptModel,epoch,freshRequest,GemmaPrompt.PERSONAL_CONTEXT_WINDOW,
                             ()->revision==predictionRevision&&epoch==localModelEpoch)
                             .withSymbols(symbolPrefix?tokenPrefix:"",learnedMarks);
-                        // Ask for six scored alternatives to allow exclusion of
-                        // the three words already displayed in the upper row.
-                        List<GemmaPrompt.ScoredWord> generated=localEngine.predict(localModelFile,localModelRequest,
-                            6,epoch,statistical,()->revision==predictionRevision&&epoch==localModelEpoch);
-                        if(revision!=predictionRevision||epoch!=localModelEpoch)return;
+                        final GemmaPrompt.Request localModelRequest=useAuthored?
+                            GemmaPrompt.authoredCandidates(promptModel,stableRequest,authored,statistical):stableRequest;
+                        java.util.function.BooleanSupplier current=()->revision==predictionRevision&&epoch==localModelEpoch;
+                        // Score every displayed neural word with LFM. A small
+                        // number of observed authored candidates replace
+                        // generic fixed paths within the same decode budget.
+                        List<GemmaPrompt.ScoredWord> generated=useAuthored?
+                            localEngine.predictAuthored(localModelFile,localModelRequest,6,epoch,statistical,current):
+                            localEngine.predict(localModelFile,localModelRequest,6,epoch,statistical,current);
+                        if(!current.getAsBoolean())return;
                         List<String> lower=GemmaPrompt.rankGenerated(statistical,generated,
-                            localModelRequest,SuggestionSlots.ROW_COUNT,GemmaPrompt.REPETITION_STRENGTH);
+                            localModelRequest,SuggestionSlots.ROW_COUNT,GemmaPrompt.REPETITION_STRENGTH,
+                            authored,GemmaPrompt.AUTHORED_STRENGTH);
                         final long inferenceEnd=android.os.SystemClock.elapsedRealtimeNanos();
                         final long[] metrics=localEngine.metrics();
                         android.util.Log.i("KeyboardLocalModel","Prediction candidates="+generated.size()+

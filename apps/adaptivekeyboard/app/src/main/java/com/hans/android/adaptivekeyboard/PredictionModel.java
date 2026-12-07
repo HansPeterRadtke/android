@@ -86,6 +86,11 @@ public final class PredictionModel {
     private final Map<String,java.util.ArrayDeque<String>> recentByPrevious=new HashMap<>();
     private List<String> cachedLegacyOpenings=null;
     private final Map<String,Integer> triples=new HashMap<>();
+    // Source of the target word in each observed transition. Legacy
+    // transitions remain in the inclusive tables, with unknown origin.
+    private final Map<String,Integer> manualPairs=new HashMap<>(),selectedPairs=new HashMap<>();
+    private final Map<String,Integer> manualTriples=new HashMap<>(),selectedTriples=new HashMap<>();
+
     // Total observations of each pair for which a preceding word is known.
     private final Map<String,Integer> pairWithContext=new HashMap<>();
     private final Map<String,Integer> choices=new HashMap<>();
@@ -152,12 +157,14 @@ public final class PredictionModel {
         String evicted=null;
         if(!a.isEmpty()) {
             adjust(pairs,key(a,word),1);
+            adjust(selected?selectedPairs:manualPairs,key(a,word),1);
             rememberNext(a,b,word);
             evicted=PersonalNextWords.append(recentByPrevious.computeIfAbsent(a,
                 k->new java.util.ArrayDeque<>(PersonalNextWords.WINDOW)),word);
         }
         if(!b.isEmpty()&&!a.isEmpty()) {
             adjust(triples,key(b,a,word),1);
+            adjust(selected?selectedTriples:manualTriples,key(b,a,word),1);
             adjust(pairWithContext,key(a,word),1);
         }
         if(selected&&!prefix.isEmpty())updateChoices(b,a,prefix,word,1,now);
@@ -206,6 +213,7 @@ public final class PredictionModel {
         if(!e.previous.isEmpty()) {
             PersonalNextWords.undoLast(recentByPrevious.get(e.previous),e.word,e.oldestEvicted);
             adjust(pairs,key(e.previous,e.word),-1);
+            adjust(e.selected?selectedPairs:manualPairs,key(e.previous,e.word),-1);
             if(get(pairs,key(e.previous,e.word))==0) {
                 Set<String> after=nextByPrevious.get(e.previous);
                 if(after!=null)after.remove(e.word);
@@ -213,6 +221,7 @@ public final class PredictionModel {
         }
         if(!e.beforePrevious.isEmpty()&&!e.previous.isEmpty()) {
             adjust(triples,key(e.beforePrevious,e.previous,e.word),-1);
+            adjust(e.selected?selectedTriples:manualTriples,key(e.beforePrevious,e.previous,e.word),-1);
             adjust(pairWithContext,key(e.previous,e.word),-1);
             if(get(triples,key(e.beforePrevious,e.previous,e.word))==0) {
                 Set<String> after=nextByTwoPrevious.get(key(e.beforePrevious,e.previous));
@@ -253,6 +262,67 @@ public final class PredictionModel {
         Integer old=triples.put(key(b,a,word),count);
         adjust(pairWithContext,key(a,word),count-(old==null?0:old));
         rememberNext(a,b,word);
+    }
+    synchronized void restorePairSource(String a,String word,int manual,int selected){
+        String k=key(norm(a),norm(word));
+        int total=get(pairs,k);
+        int m=Math.min(total,Math.max(0,manual));
+        int q=Math.min(total-m,Math.max(0,selected));
+        if(m>0)manualPairs.put(k,m);else manualPairs.remove(k);
+        if(q>0)selectedPairs.put(k,q);else selectedPairs.remove(k);
+        invalidatePersonalPhrases();
+    }
+    synchronized void restoreTripleSource(String b,String a,String word,int manual,int selected){
+        String k=key(norm(b),norm(a),norm(word));
+        int total=get(triples,k);
+        int m=Math.min(total,Math.max(0,manual));
+        int q=Math.min(total-m,Math.max(0,selected));
+        if(m>0)manualTriples.put(k,m);else manualTriples.remove(k);
+        if(q>0)selectedTriples.put(k,q);else selectedTriples.remove(k);
+        invalidatePersonalPhrases();
+    }
+
+    /** Source-aware prior for actually observed continuations. A manually
+     * typed target in the same context is stronger evidence of intention
+     * than accepting a model guess. Old context counts have unknown source;
+     * only the independently recorded per-word source ratio is used for
+     * a small legacy preference. No word is invented by this method. */
+    synchronized Map<String,Double> authoredPrior(String rawPrefix,String prev,String prev2){
+        String a=norm(prev),b=norm(prev2),f=norm(rawPrefix);
+        if(a.isEmpty()&&b.isEmpty())a=SENTENCE_START;
+        Set<String> successors=nextByPrevious.get(a);
+        if(successors==null)return Collections.emptyMap();
+        Map<String,Double> result=new LinkedHashMap<>();
+        for(String word:successors){
+            if(!GemmaPrompt.compatible(word,f))continue;
+            String pk=key(a,word),tk=key(b,a,word);
+            int pairsCount=get(pairs,pk),triplesCount=get(triples,tk);
+            if(pairsCount<=0||onlyOtherContext(a,b,word,pairsCount,triplesCount))continue;
+            int pm=get(manualPairs,pk),ps=get(selectedPairs,pk);
+            int tm=get(manualTriples,tk),ts=get(selectedTriples,tk);
+            Word w=words.get(word);
+            int manual=w==null?0:Math.max(0,w.typed-w.selected);
+            int selected=w==null?0:w.selected;
+            // Do not infer the origin of old individual transitions.
+            // A word's known independent uses provide weak lexical evidence
+            // only when the old transition was actually observed.
+            double legacy=(pairsCount>pm+ps||triplesCount>tm+ts)&&manual>0?
+                .65*Math.log1p(manual)/(1+Math.log1p(selected)):0;
+            double prior=Math.min(3.5,.75*Math.log1p(pm)+1.4*Math.log1p(tm)+legacy);
+            if(prior>.05)result.put(word,prior);
+        }
+        List<Map.Entry<String,Double>> ranked=new ArrayList<>(result.entrySet());
+        ranked.sort((x,y)->{int c=Double.compare(y.getValue(),x.getValue());return c==0?x.getKey().compareTo(y.getKey()):c;});
+        Map<String,Double> out=new LinkedHashMap<>();
+        for(Map.Entry<String,Double> item:ranked){
+            if(out.size()>=12)break;
+            out.put(item.getKey(),item.getValue());
+        }
+        return Collections.unmodifiableMap(out);
+    }
+    synchronized String observedSurface(String word){
+        Word w=words.get(norm(word));
+        return w==null||w.surface==null?word:w.surface;
     }
     public synchronized void restoreChoice(String b,String a,String prefix,String word,int count) {
         restoreChoice(b,a,prefix,word,count,0);
@@ -295,7 +365,7 @@ public final class PredictionModel {
             else {w.typed=0;w.selected=0;w.lastUsedMs=0;
                 if(w.lexicalSurface!=null)w.surface=w.lexicalSurface;}
         }
-        learnedKeys.clear();pairs.clear();triples.clear();pairWithContext.clear();recentByPrevious.clear();choices.clear();choiceTimes.clear();
+        learnedKeys.clear();pairs.clear();triples.clear();manualPairs.clear();manualTriples.clear();selectedPairs.clear();selectedTriples.clear();pairWithContext.clear();recentByPrevious.clear();choices.clear();choiceTimes.clear();
         latestChoiceByPrefix.clear();rejections.clear();nextByPrevious.clear();
         nextByTwoPrevious.clear();commonPrefixCache.clear();indexDirty=true;
     }

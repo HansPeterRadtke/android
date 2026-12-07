@@ -77,6 +77,15 @@ final class GemmaEngine implements AutoCloseable {
     }
     List<GemmaPrompt.ScoredWord> predict(File file,GemmaPrompt.Request request,int count,
                                          long epoch,List<String> confirmed,java.util.function.BooleanSupplier current){
+        return predictInternal(file,request,count,epoch,confirmed,current,false);
+    }
+    List<GemmaPrompt.ScoredWord> predictAuthored(File file,GemmaPrompt.Request request,int count,
+                                         long epoch,List<String> confirmed,java.util.function.BooleanSupplier current){
+        return predictInternal(file,request,count,epoch,confirmed,current,true);
+    }
+    private List<GemmaPrompt.ScoredWord> predictInternal(File file,GemmaPrompt.Request request,int count,
+                                         long epoch,List<String> confirmed,java.util.function.BooleanSupplier current,
+                                         boolean retainSupplied){
         lastMetrics=new long[11];
         if(current!=null&&!current.getAsBoolean())return Collections.emptyList();
         if(!ready(file)||(current!=null&&!current.getAsBoolean()))return Collections.emptyList();
@@ -89,12 +98,15 @@ final class GemmaEngine implements AutoCloseable {
             byte[][] choices=new byte[scoring.size()][];
             for(int i=0;i<choices.length;i++)choices[i]=utf8(scoring.get(i));
             byte[][] raw;
-            if(request.allowSymbols){
+            if(request.allowSymbols||retainSupplied){
                 List<String> marks=new ArrayList<>();
                 for(String mark:request.symbolCandidates)if(!already.contains(TextContext.normalize(mark)))marks.add(mark);
                 byte[][] encodedMarks=new byte[marks.size()][];
                 for(int i=0;i<encodedMarks.length;i++)encodedMarks[i]=utf8(marks.get(i));
-                raw=nativePredictTokens(handle,utf8(request.prompt),utf8(request.fragment),choices,
+                if(retainSupplied)
+                    raw=nativePredictAuthored(handle,utf8(request.prompt),utf8(request.fragment),choices,
+                        utf8(request.symbolPrefix),encodedMarks,count,request.allowSymbols,current==null?()->true:current);
+                else raw=nativePredictTokens(handle,utf8(request.prompt),utf8(request.fragment),choices,
                     utf8(request.symbolPrefix),encodedMarks,count,current==null?()->true:current);
             }else raw=current==null?
                 nativePredict(handle,utf8(request.prompt),utf8(request.fragment),choices,count):
@@ -114,6 +126,7 @@ final class GemmaEngine implements AutoCloseable {
     }
     void clear(){if(handle!=0)nativeClear(handle);editorEpoch=-1;}
     @Override public void close(){if(handle!=0){nativeClose(handle);handle=0;}editorEpoch=-1;failed=false;runtimeStatus="Noch nicht gestartet";}
+    private static native byte[][] nativePredictAuthored(long handle,byte[] prompt,byte[] fragment,byte[][] candidates,byte[] symbolPrefix,byte[][] marks,int limit,boolean allowSymbols,java.util.function.BooleanSupplier current);
     private static native byte[][] nativePredictTokens(long handle,byte[] prompt,byte[] fragment,byte[][] candidates,byte[] symbolPrefix,byte[][] marks,int limit,java.util.function.BooleanSupplier current);
     private static native byte[][] nativePredictCancelable(long handle,byte[] prompt,byte[] fragment,byte[][] candidates,int limit,java.util.function.BooleanSupplier current);
     private static native void nativeConfigurePrefill(long handle,int chunk);

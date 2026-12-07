@@ -1,6 +1,54 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.43.0 — literal punctuation and natural personal context (December 7, 2026)
+## Current version 0.44.0 — distinguish authored and selected continuations (December 8, 2026)
+
+The owner's 0.43.0 handset reported 256 ms median latency. Generic
+model-generated prose remained a quality problem. The existing learning
+statistics reported 1986 independently typed uses and 3609 selected
+uses. Word-level source counters were already available, but individual
+pair/triple observations did not distinguish the source of the target word.
+
+The new additive SQLite schema 8 stores typed and selected target-word
+counts alongside the existing inclusive pair/triple counts. Old totals
+remain untouched and are reported as unknown source. The migration does
+not reconstruct past typing sources or classify entire phrases as
+independently authored. New observations and undo operations update
+source and total counts in the same transaction. The new debug report
+shows typed, selected and older unknown transition-use totals.
+
+A bounded contextual prior favors a manually typed target word in a
+matching learned context. Legacy transitions receive only weak lexical
+evidence from existing per-word counters. The selected strength is 1.4.
+Up to two relevant observed candidates are offered within the existing
+fixed-path decoding budget, and actual model-scored supplied candidates
+remain available to final ranking. The neural row does not display
+unscored statistical words. Explicitly typed prefixes retain the old
+policy. The upper statistical row, punctuation support, model, ARM
+acceleration, cache policy and stored learning records are preserved.
+
+The synthetic source-conflict comparison improved intended-word hits
+from 6/32 to 19/32; top neural hits improved from 3/32 to 12/32.
+All 346 established regression cases retained their combined hits
+(39/46 personalized, 169/227 original, 68/73 opening). The conflict
+fixtures deliberately compare rare typed continuations with repeatedly
+accepted generic suggestions; these are not measurements of the
+owner's real writing accuracy. Source-aware quality and latency on the
+physical handset remain unverified.
+
+All 244 JVM tests passed. Android API 34 x86_64 instrumentation verified
+an additive schema 7-to-8 migration of a separate legacy SQLite fixture,
+preservation of existing word/transition/symbol totals, new source
+counts, undo and close/reopen persistence. Model checksum, neural
+punctuation, durable learning and diagnostic clipboard tests also passed.
+The initial authored-inference fixture failed because it omitted the
+normal language dictionaries; the corrected test reproduces benchmark
+case C6 using the actual bundled dictionaries and corpora. Its English
+neural row included the independently typed target "again", without
+duplicating the upper row. No model download or phone data access was
+needed. Evidence:
+ /data/var/keyboard-gemma-270m-test/authored-style-20261207.
+
+## Version 0.43.0 — literal punctuation and natural personal context (December 7, 2026)
 
 The owner's 0.42.0 handset report showed 253 ms median displayed-prediction
 latency, with context reuse in 19/20 samples. The generated examples still

@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.43.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.44.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||
                     !actual.contains("Saved unique words:")||!actual.contains("Selected suggestion uses:")||
                     !actual.contains("Saved distinct symbol runs:")||!actual.contains("Confirmed symbol uses:")||
@@ -455,9 +455,147 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             report.append("PASS: nine real model-scored symbol contexts; nine exact symbol paths, including mixed punctuation runs; ").append(visible).append(" contexts display punctuation.\n");
         }
     }
+    private void sourceMigrationCheck(StringBuilder report)throws Exception{
+        android.content.Context context=getTargetContext();
+        String name="source-migration-"+java.util.UUID.randomUUID()+".db";
+        java.io.File file=context.getDatabasePath(name);
+        file.getParentFile().mkdirs();
+        try(android.database.sqlite.SQLiteDatabase legacy=
+                android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file,null)){
+        legacy.execSQL("CREATE TABLE words(token TEXT PRIMARY KEY, surface TEXT NOT NULL, typed INTEGER NOT NULL DEFAULT 0, selected INTEGER NOT NULL DEFAULT 0, last_used_ms INTEGER NOT NULL DEFAULT 0)");
+        legacy.execSQL("CREATE TABLE pairs(prev TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, PRIMARY KEY(prev,word))");
+        legacy.execSQL("CREATE TABLE triples(prev2 TEXT NOT NULL, prev TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, PRIMARY KEY(prev2,prev,word))");
+        legacy.execSQL("CREATE TABLE choices(prev2 TEXT NOT NULL, prev TEXT NOT NULL, prefix TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, last_selected_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(prev2,prev,prefix,word))");
+        legacy.execSQL("CREATE TABLE clipboard(value TEXT PRIMARY KEY, inserted INTEGER NOT NULL)");
+        legacy.execSQL("CREATE TABLE rejections(prev2 TEXT NOT NULL, prev TEXT NOT NULL, prefix TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, PRIMARY KEY(prev2,prev,prefix,word))");
+        legacy.execSQL("CREATE TABLE next_recent(prev TEXT PRIMARY KEY, history TEXT NOT NULL)");
+        legacy.execSQL("CREATE TABLE token_pairs(prev TEXT NOT NULL, next TEXT NOT NULL, cnt INTEGER NOT NULL, PRIMARY KEY(prev,next))");
+        legacy.execSQL("CREATE TABLE token_recent(prev TEXT PRIMARY KEY, history TEXT NOT NULL)");
+        legacy.execSQL("CREATE TABLE spacing_habits(kind TEXT NOT NULL, mark TEXT NOT NULL, spaced INTEGER NOT NULL, cnt INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kind,mark,spaced))");
+
+            legacy.execSQL("INSERT INTO words(token,surface,typed,selected) VALUES ('results','results',7,2)");
+            legacy.execSQL("INSERT INTO pairs VALUES ('the','results',5)");
+            legacy.execSQL("INSERT INTO triples VALUES ('compare','the','results',5)");
+            legacy.execSQL("INSERT INTO token_pairs VALUES ('results','?!???',3)");
+            legacy.setVersion(7);
+        }
+        LearningDatabase db=new LearningDatabase(context,name);
+        try{
+            PredictionModel restored=new PredictionModel();
+            java.util.concurrent.CountDownLatch loaded=new java.util.concurrent.CountDownLatch(1);
+            db.restoreAsync(restored,loaded::countDown);await(loaded);
+            double legacyPrior=restored.authoredPrior("","the","compare").getOrDefault("results",0.0);
+            if(legacyPrior<=0||legacyPrior>=1)throw new AssertionError("Legacy source evidence invented or lost");
+            PredictionModel.Event m=restored.learnTyped("results","the","compare");
+            db.persist(m,"results",1);
+            PredictionModel.Event q=restored.learnSelection("","results","the","compare");
+            db.persist(q,"results",1);
+            PredictionModel.Event undone=restored.learnTyped("results","the","compare");
+            db.persist(undone,"results",1);
+            restored.undo(undone);db.persist(undone,"results",-1);
+            java.util.concurrent.CountDownLatch written=new java.util.concurrent.CountDownLatch(1);
+            db.readLearningStats(stats->written.countDown());await(written);
+            db.close();
+            if(!db.awaitClosed(10000))throw new AssertionError("Fixture close timed out");
+            db=new LearningDatabase(context,name);
+            PredictionModel again=new PredictionModel();
+            java.util.concurrent.CountDownLatch reopened=new java.util.concurrent.CountDownLatch(1);
+            db.restoreAsync(again,reopened::countDown);await(reopened);
+            double expected=restored.authoredPrior("","the","compare").get("results");
+            if(Math.abs(expected-again.authoredPrior("","the","compare").getOrDefault("results",0.0))>0.00001)
+                throw new AssertionError("Source evidence changed after reopen");
+            java.util.concurrent.atomic.AtomicReference<LearningDatabase.LearningStats> value=new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.CountDownLatch counted=new java.util.concurrent.CountDownLatch(1);
+            db.readLearningStats(stats->{value.set(stats);counted.countDown();});await(counted);
+            LearningDatabase.LearningStats stats=value.get();
+            if(stats==null||stats.words!=1||stats.confirmed!=9||stats.manual!=6||stats.selected!=3||
+                stats.pairs!=1||stats.triples!=1||stats.symbolUses!=3||
+                !Arrays.equals(stats.pairSources,new long[]{1,1,5})||
+                !Arrays.equals(stats.tripleSources,new long[]{1,1,5}))
+                throw new AssertionError("Migration changed existing counts or provenance");
+            report.append(stats.report()).append('\n');
+            report.append("PASS: schema 7 to 8 preserves legacy words, pairs, triples and symbols; new typed/selected sources and undo survive database reopen.\n");
+        }finally{
+            db.close();
+            if(!db.awaitClosed(10000))throw new AssertionError("Fixture close timed out");
+            context.deleteDatabase(name);
+        }
+    }
+    private static void trainAuthoredFixture(PredictionModel p,String sentence,boolean selected){
+        String a="",b="";
+        for(GrammarTokens.Token t:GrammarTokens.tokenize(sentence)){
+            if(!t.word){
+                if(t.text.matches("[.!?]+")){a="";b="";}
+                continue;
+            }
+            if(!PersonalNextWords.valid(t.text))continue;
+            if(selected)p.learnSelection("",t.text,a,b);
+            else p.learnTyped(t.text,a,b);
+            b=a;a=t.text;
+        }
+    }
+    private void authoredInferenceCheck(File model,StringBuilder report)throws Exception{
+        // Reproduce the actual C6 benchmark, including the production
+        // language lexicons and baseline ranking. An unseeded model cannot
+        // resolve the short English phrase "Check it" and defaults to German.
+        PredictionModel p=new PredictionModel();
+        CommonLexiconCase.seed(p);
+        BaselineNgrams ngrams=new BaselineNgrams();
+        PhraseTable english;
+        SentenceAssociations semantics;
+        android.content.res.AssetManager assets=getTargetContext().getAssets();
+        for(String lang:Arrays.asList("de","en")){
+            JSONArray vocab;
+            try(InputStream in=assets.open(lang+"_lexicon.json")){
+                vocab=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8)).getJSONArray("words");
+            }
+            for(int i=0;i<vocab.length();i++)p.addBaseWord(vocab.getString(i),i,lang);
+            try(InputStream in=assets.open(lang+"_next_words.ngram")){ngrams.load(in,lang);}
+        }
+        try(InputStream in=assets.open("en_phrase_pairs.ngram")){english=new PhraseTable(in,"en");}
+        try(InputStream in=assets.open("en_sentence_assoc.scx")){semantics=new SentenceAssociations(in);}
+        p.setBaselineNgrams(ngrams);p.prepareForUse();
+        trainAuthoredFixture(p,"Check it again using the same inputs.",false);
+        trainAuthoredFixture(p,"Check it again before publishing.",false);
+        for(int i=0;i<6;i++)for(String sentence:Arrays.asList(
+            "Check it out on our website.","Check it for additional information.",
+            "Check it and let us know.","Check it with your account."))
+            trainAuthoredFixture(p,sentence,true);
+        String before="Check it ";
+        TextContext tc=TextContext.fromBeforeCursor(before);
+        String language=LanguageContext.detect(before,p);
+        if(!"en".equals(language))throw new AssertionError("Fixture language resolution failed: "+language);
+        List<String> ranked=SuggestionMixer.merge(p.predictPersonal(tc.prefix,tc.previous,tc.beforePrevious,language,6),
+            p.predict(tc.prefix,tc.previous,tc.beforePrevious,
+                semantics.scoreCandidates(before,english.nextWordCandidates(before,24),true),language,6),6,tc.prefix);
+        List<String> upper=SuggestionSlots.upper(ranked);
+        List<GemmaPrompt.Evidence> evidence=p.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,language);
+        GemmaPrompt.Request base=GemmaPrompt.naturalPersonalRequest(p,before,tc,evidence,ranked)
+            .withSymbols("",Collections.emptyList());
+        if(!upper.equals(Arrays.asList("with","and","for")))throw new AssertionError("Unexpected baseline statistical ranking: "+upper);
+        report.append("Fixture language: ").append(language).append(", statistical row: ").append(upper).append('\n');
+        Map<String,Double> prior=p.authoredPrior(tc.prefix,tc.previous,tc.beforePrevious);
+        GemmaPrompt.Request q=GemmaPrompt.authoredCandidates(p,base,prior,upper);
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Model not ready");
+            List<GemmaPrompt.ScoredWord> raw=e.predictAuthored(model,q,6,44,upper,()->true);
+            if(raw.stream().noneMatch(v->v.word.equalsIgnoreCase("again")&&Double.isFinite(v.logProbability)))
+                throw new AssertionError("Authored candidate was not scored");
+            List<String> lower=GemmaPrompt.rankGenerated(upper,raw,q,3,1,prior,1.4);
+            if(lower.stream().noneMatch(v->v.equalsIgnoreCase("again"))||
+                lower.stream().anyMatch(upper::contains))
+                throw new AssertionError("Authored candidate missing or duplicated: "+lower);
+            report.append("Neural row: ").append(lower).append('\n');
+        }
+        report.append("PASS: prior affects actual model-scored candidate ranking, with independent statistical row.\n");
+    }
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
+            if(args!=null&&"true".equals(args.getString("source_migration_only"))){
+                sourceMigrationCheck(report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("learning_only"))){
                 learningCheck(report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
@@ -485,6 +623,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
             report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            if(args!=null&&"true".equals(args.getString("authored_inference_only"))){
+                authoredInferenceCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("punctuation_only"))){
                 punctuationCheck(model,report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;

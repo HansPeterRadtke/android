@@ -16,12 +16,12 @@ public final class LearningDatabase extends SQLiteOpenHelper {
     });
     public LearningDatabase(Context c) { this(c,"learned.db"); }
     // Named fixture database for on-device persistence tests.
-    LearningDatabase(Context c,String name) { super(c,name,null,7); }
+    LearningDatabase(Context c,String name) { super(c,name,null,8); }
 
     @Override public void onCreate(SQLiteDatabase d) {
         d.execSQL("CREATE TABLE words(token TEXT PRIMARY KEY, surface TEXT NOT NULL, typed INTEGER NOT NULL DEFAULT 0, selected INTEGER NOT NULL DEFAULT 0, last_used_ms INTEGER NOT NULL DEFAULT 0)");
-        d.execSQL("CREATE TABLE pairs(prev TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, PRIMARY KEY(prev,word))");
-        d.execSQL("CREATE TABLE triples(prev2 TEXT NOT NULL, prev TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, PRIMARY KEY(prev2,prev,word))");
+        d.execSQL("CREATE TABLE pairs(prev TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, manual_cnt INTEGER NOT NULL DEFAULT 0, selected_cnt INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(prev,word))");
+        d.execSQL("CREATE TABLE triples(prev2 TEXT NOT NULL, prev TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, manual_cnt INTEGER NOT NULL DEFAULT 0, selected_cnt INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(prev2,prev,word))");
         d.execSQL("CREATE TABLE choices(prev2 TEXT NOT NULL, prev TEXT NOT NULL, prefix TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, last_selected_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(prev2,prev,prefix,word))");
         d.execSQL("CREATE TABLE clipboard(value TEXT PRIMARY KEY, inserted INTEGER NOT NULL)");
         d.execSQL("CREATE TABLE rejections(prev2 TEXT NOT NULL, prev TEXT NOT NULL, prefix TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, PRIMARY KEY(prev2,prev,prefix,word))");
@@ -31,7 +31,7 @@ public final class LearningDatabase extends SQLiteOpenHelper {
         d.execSQL("CREATE TABLE spacing_habits(kind TEXT NOT NULL, mark TEXT NOT NULL, spaced INTEGER NOT NULL, cnt INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kind,mark,spaced))");
     }
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
-        if (from<1 || from>6 || to!=7)
+        if (from<1 || from>7 || to!=8)
             throw new IllegalStateException("Unsupported database version; personal history unchanged");
         if (from<=1) {
             db.execSQL("CREATE TABLE IF NOT EXISTS rejections(prev2 TEXT NOT NULL, prev TEXT NOT NULL, prefix TEXT NOT NULL, word TEXT NOT NULL, cnt INTEGER NOT NULL, PRIMARY KEY(prev2,prev,prefix,word))");
@@ -55,6 +55,14 @@ public final class LearningDatabase extends SQLiteOpenHelper {
         }
         if(from==5)removePunctuationHistory(db);
         if(from<=6)db.execSQL("CREATE TABLE IF NOT EXISTS spacing_habits(kind TEXT NOT NULL, mark TEXT NOT NULL, spaced INTEGER NOT NULL, cnt INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kind,mark,spaced))");
+        // A source is recorded for the target word, not the entire
+        // earlier phrase. Older totals have no source information.
+        if(from<=7){
+            for(String table:new String[]{"pairs","triples"}){
+                db.execSQL("ALTER TABLE "+table+" ADD COLUMN manual_cnt INTEGER NOT NULL DEFAULT 0");
+                db.execSQL("ALTER TABLE "+table+" ADD COLUMN selected_cnt INTEGER NOT NULL DEFAULT 0");
+            }
+        }
     }
 
     // SQLiteOpenHelper wraps the whole upgrade in a transaction. Read the old
@@ -92,14 +100,20 @@ public final class LearningDatabase extends SQLiteOpenHelper {
         try (Cursor c = d.rawQuery("SELECT surface,typed,selected,last_used_ms FROM words WHERE typed>0 OR selected>0",null)) {
             while(c.moveToNext()) model.restoreWord(c.getString(0),c.getInt(1),c.getInt(2),c.getLong(3));
         }
-        try (Cursor c = d.rawQuery("SELECT prev,word,cnt FROM pairs WHERE cnt>0",null)) {
-            while(c.moveToNext()) model.restorePair(c.getString(0),c.getString(1),c.getInt(2));
+        try (Cursor c = d.rawQuery("SELECT prev,word,cnt,manual_cnt,selected_cnt FROM pairs WHERE cnt>0",null)) {
+            while(c.moveToNext()){
+                model.restorePair(c.getString(0),c.getString(1),c.getInt(2));
+                model.restorePairSource(c.getString(0),c.getString(1),c.getInt(3),c.getInt(4));
+            }
         }
         try (Cursor c = d.rawQuery("SELECT prev,history FROM next_recent",null)) {
             while(c.moveToNext())model.restoreRecent(c.getString(0),c.getString(1));
         }
-        try (Cursor c = d.rawQuery("SELECT prev2,prev,word,cnt FROM triples WHERE cnt>0",null)) {
-            while(c.moveToNext()) model.restoreTriple(c.getString(0),c.getString(1),c.getString(2),c.getInt(3));
+        try (Cursor c = d.rawQuery("SELECT prev2,prev,word,cnt,manual_cnt,selected_cnt FROM triples WHERE cnt>0",null)) {
+            while(c.moveToNext()){
+                model.restoreTriple(c.getString(0),c.getString(1),c.getString(2),c.getInt(3));
+                model.restoreTripleSource(c.getString(0),c.getString(1),c.getString(2),c.getInt(4),c.getInt(5));
+            }
         }
         try (Cursor c = d.rawQuery("SELECT prev2,prev,prefix,word,cnt,last_selected_ms FROM choices WHERE cnt>0",null)) {
             while(c.moveToNext()) model.restoreChoice(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4),c.getLong(5));
@@ -181,11 +195,11 @@ public final class LearningDatabase extends SQLiteOpenHelper {
                 d.execSQL("UPDATE words SET surface=?, typed=max(0,typed+?),selected=max(0,selected+?),last_used_ms=? WHERE token=?",
                     new Object[]{surface,delta,e.selected ? delta : 0,delta>0?e.timestamp:0,e.word});
                 if (!e.previous.isEmpty()) {
-                    increment(d,"pairs",new String[]{"prev","word"},new String[]{e.previous,e.word},delta);
+                    incrementTransition(d,"pairs",new String[]{"prev","word"},new String[]{e.previous,e.word},delta,e.selected);
                     updateRecent(d,e.previous,e.word,delta,e.oldestEvicted);
                 }
                 if (!e.beforePrevious.isEmpty() && !e.previous.isEmpty())
-                    increment(d,"triples",new String[]{"prev2","prev","word"},new String[]{e.beforePrevious,e.previous,e.word},delta);
+                    incrementTransition(d,"triples",new String[]{"prev2","prev","word"},new String[]{e.beforePrevious,e.previous,e.word},delta,e.selected);
                 if (e.selected && !e.prefix.isEmpty()) {
                     for (int length=1; length<=e.prefix.length();length++) {
                         String part=e.prefix.substring(0,length);
@@ -227,6 +241,20 @@ public final class LearningDatabase extends SQLiteOpenHelper {
                 d.setTransactionSuccessful();
             } finally {d.endTransaction();}
         });
+    }
+    private static void incrementTransition(SQLiteDatabase d,String table,String[] cols,String[] vals,int delta,boolean selected){
+        increment(d,table,cols,vals,delta);
+        String column=selected?"selected_cnt":"manual_cnt";
+        StringBuilder where=new StringBuilder();
+        Object[] args=new Object[vals.length+1];
+        args[0]=delta;
+        for(int i=0;i<vals.length;i++){
+            if(i>0)where.append(" AND ");
+            where.append(cols[i]).append("=?");args[i+1]=vals[i];
+        }
+        // The inclusive total and both provenance counters are updated
+        // within the existing word-learning transaction.
+        d.execSQL("UPDATE "+table+" SET "+column+"=max(0,"+column+"+?) WHERE "+where,args);
     }
     private static void increment(SQLiteDatabase d, String table, String[] cols, String[] vals, int delta) {
         StringBuilder names = new StringBuilder(), placeholders = new StringBuilder(), where = new StringBuilder();
@@ -297,18 +325,29 @@ public final class LearningDatabase extends SQLiteOpenHelper {
      * Account for selected-only legacy records as well. */
     static final class LearningStats {
         final long words,confirmed,manual,selected,pairs,triples,symbolPairs,symbolUses,uniqueSymbols;
+        final long[] pairSources,tripleSources;
         LearningStats(long words,long confirmed,long manual,long selected,long pairs,long triples,
-                      long symbolPairs,long symbolUses,long uniqueSymbols){
+                      long symbolPairs,long symbolUses,long uniqueSymbols,long[] pairSources,long[] tripleSources){
             this.words=words;this.confirmed=confirmed;this.manual=manual;this.selected=selected;
             this.pairs=pairs;this.triples=triples;this.symbolPairs=symbolPairs;
             this.symbolUses=symbolUses;this.uniqueSymbols=uniqueSymbols;
+            this.pairSources=pairSources.clone();this.tripleSources=tripleSources.clone();
         }
         String report(){
             return "Saved unique words: "+words+"\nConfirmed word uses: "+confirmed+
                 "\nManually typed uses: "+manual+"\nSelected suggestion uses: "+selected+
                 "\nSaved word pairs: "+pairs+"\nSaved word triples: "+triples+
+                "\nPair target uses (typed / selected / older unknown): "+pairSources[0]+" / "+pairSources[1]+" / "+pairSources[2]+
+                "\nTriple target uses (typed / selected / older unknown): "+tripleSources[0]+" / "+tripleSources[1]+" / "+tripleSources[2]+
                 "\nSaved distinct symbol runs: "+uniqueSymbols+
                 "\nSaved symbol transitions: "+symbolPairs+"\nConfirmed symbol uses: "+symbolUses;
+        }
+    }
+    private static long[] sourceTotals(SQLiteDatabase db,String table){
+        try(Cursor c=db.rawQuery("SELECT coalesce(sum(manual_cnt),0),coalesce(sum(selected_cnt),0),"+
+            "coalesce(sum(max(0,cnt-manual_cnt-selected_cnt)),0) FROM "+table+" WHERE cnt>0",null)){
+            if(c.moveToFirst())return new long[]{c.getLong(0),c.getLong(1),c.getLong(2)};
+            return new long[3];
         }
     }
     void readLearningStats(java.util.function.Consumer<LearningStats> result){
@@ -331,7 +370,8 @@ public final class LearningDatabase extends SQLiteOpenHelper {
                         }
                     }
                     stats=new LearningStats(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),
-                        c.getLong(4),c.getLong(5),symbolPairs,symbolUses,symbols.size());
+                        c.getLong(4),c.getLong(5),symbolPairs,symbolUses,symbols.size(),
+                        sourceTotals(getReadableDatabase(),"pairs"),sourceTotals(getReadableDatabase(),"triples"));
                 }
             }catch(RuntimeException error){
                 android.util.Log.e("KontextTastatur","Learning statistics unavailable",error);
