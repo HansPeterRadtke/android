@@ -1,6 +1,33 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.36.0 — prediction latency optimization (December 7, 2026)
+## Current version 0.37.0 — copyable performance diagnostics (December 7, 2026)
+
+Settings now offer a "Debug-Bericht kopieren" button immediately above the
+LLM timing summary. It copies a complete snapshot of the latest 20 retained
+displayed-prediction timing samples, stage-by-stage durations and native
+batch, token, reused-path and pruned-path counts to the Android clipboard.
+The report includes application version, Android API level, supported CPU
+ABIs, available logical processors, configured inference thread count,
+model identity and model/runtime status. It contains no entered words,
+personal statistics, editor identifiers or authentication settings.
+The existing summary text can also be selected. Live polling does not
+replace selected text or an unchanged summary. Copying always captures
+the latest measurements, even if a text selection temporarily freezes
+the displayed summary. The underlying model, inference behavior and
+download identity are unchanged; upgrading from 0.36.0 retains the model
+and learning history. Timing samples are process-local as before.
+
+Verification: 222 JVM tests passed, including complete bounded report export
+and empty-report behavior. Android API 34 x86_64 emulator upgraded in place
+to 0.37.0 with the existing LFM file retained. Focused instrumentation
+verified selectable diagnostics, selection preservation across live polling,
+and the actual Android clipboard receiving the complete latest report
+after the copy button was activated. The original emulator clipboard was
+restored. Both supported native ABIs remain unchanged and packaged.
+No physical handset verification has yet been performed. Evidence:
+ /data/var/keyboard-gemma-270m-test/debug-copy-release-037.
+
+## Version 0.36.0 — prediction latency optimization (December 7, 2026)
 
 The same LFM2.5 230M QAD Q4 model, statistical upper row, prompt, dictionary,
 word constraints and model file identity are retained. The native decoder now

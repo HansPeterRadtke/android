@@ -50,4 +50,19 @@ final class PredictionTimings {
             ms(median),samples.size(),ms(last.totalNs),ms(t[0]),ms(t[1]),ms(t[2]),ms(t[3]),ms(t[4]),ms(t[5]),
             ms(t[6]),ms(t[7]),ms(t[8]),ms(t[9]),last.batches,last.branchTokens,last.cacheHits,last.pruned);
     }
+    /** Atomic, text-free snapshot of all retained timing samples. */
+    static synchronized String debugReport(){
+        StringBuilder out=new StringBuilder(summary());
+        out.append("\n\nTiming samples, oldest first (milliseconds; final four columns are counts):\n");
+        out.append("sample,total,planning,editor,statistics,candidates,queue,model_start_jni_other,context,token_inference,selection,display,batches,tokens,reused_paths,pruned_paths\n");
+        int number=0;
+        for(Sample sample:samples){
+            out.append(++number).append(',').append(ms(sample.totalNs));
+            for(long stage:sample.stages)out.append(',').append(ms(stage));
+            out.append(',').append(sample.batches).append(',').append(sample.branchTokens)
+                .append(',').append(sample.cacheHits).append(',').append(sample.pruned);
+            out.append('\n');
+        }
+        return out.toString();
+    }
 }

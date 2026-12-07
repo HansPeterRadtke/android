@@ -86,9 +86,96 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             i==0?0:2,totals[i][0]/(samples*1e6),totals[i][1]/(samples*1e6),totals[i][2]/(samples*1e6),totals[i][3]/(samples*1e6),totals[i][4]/(samples*1e6),
             totals[i][7]/(double)samples,totals[i][8]/(double)samples,totals[i][9]/(double)samples,totals[i][10]/(double)samples));
     }
+    private static android.widget.TextView findText(android.view.View view,String text,boolean exact){
+        if(view instanceof android.widget.TextView){
+            android.widget.TextView label=(android.widget.TextView)view;
+            String value=label.getText().toString();
+            if(exact?value.equals(text):value.startsWith(text))return label;
+        }
+        if(view instanceof android.view.ViewGroup){
+            android.view.ViewGroup group=(android.view.ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++){
+                android.widget.TextView found=findText(group.getChildAt(i),text,exact);
+                if(found!=null)return found;
+            }
+        }
+        return null;
+    }
+    private void checkedUi(Runnable action)throws Exception{
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure=new java.util.concurrent.atomic.AtomicReference<>();
+        runOnMainSync(()->{try{action.run();}catch(Throwable e){failure.set(e);}});
+        if(failure.get()!=null)throw new AssertionError("UI verification failed",failure.get());
+    }
+    private void debugCopyCheck(StringBuilder report)throws Exception{
+        android.content.Intent intent=new android.content.Intent(getTargetContext(),SettingsActivity.class);
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        PredictionTimings.clear();
+        long[] metrics=new long[11];
+        metrics[0]=10_000_000;metrics[2]=250_000_000;metrics[4]=260_000_000;
+        metrics[7]=3;metrics[8]=20;metrics[9]=2;metrics[10]=4;
+        PredictionTimings.record(new PredictionTimings.Sample(0,55_000_000,0,60_000_000,70_000_000,
+            75_000_000,335_000_000,340_000_000,metrics));
+        Activity activity=startActivitySync(intent);
+        android.content.ClipboardManager clipboard=(android.content.ClipboardManager)
+            activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+        android.content.ClipData[] original=new android.content.ClipData[1];
+        android.widget.TextView[] status=new android.widget.TextView[1];
+        String[] oldText=new String[1];
+        boolean[] saved={false};
+        try{
+            waitForIdleSync();
+            long until=SystemClock.elapsedRealtime()+5000;
+            while(!activity.hasWindowFocus()&&SystemClock.elapsedRealtime()<until)SystemClock.sleep(100);
+            checkedUi(()->{
+                if(!activity.hasWindowFocus()||clipboard==null)throw new AssertionError("Clipboard test activity not focused");
+                original[0]=clipboard.getPrimaryClip();
+                saved[0]=true;
+                status[0]=findText(activity.getWindow().getDecorView(),"LLM-Laufzeit:",false);
+                if(status[0]==null||!status[0].isTextSelectable())throw new AssertionError("Diagnostics are not selectable");
+                if(!status[0].getText().toString().contains("340 ms"))throw new AssertionError("Synthetic timing sample not visible");
+                status[0].requestFocus();
+                oldText[0]=status[0].getText().toString();
+                android.text.Selection.setSelection((android.text.Spannable)status[0].getText(),0,3);
+            });
+            PredictionTimings.record(new PredictionTimings.Sample(0,0,0,0,0,0,0,500_000_000,new long[11]));
+            SystemClock.sleep(800);
+            checkedUi(()->{
+                if(!status[0].hasSelection()||!oldText[0].contentEquals(status[0].getText()))
+                    throw new AssertionError("Live polling destroyed the user's selection");
+                android.widget.TextView copy=findText(activity.getWindow().getDecorView(),"Debug-Bericht kopieren",true);
+                if(!(copy instanceof android.widget.Button)||!copy.isEnabled()||!copy.performClick())
+                    throw new AssertionError("Debug copy button unavailable");
+            });
+            SystemClock.sleep(400);
+            checkedUi(()->{
+                android.content.ClipData data=clipboard.getPrimaryClip();
+                if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
+                String actual=data.getItemAt(0).getText().toString();
+                if(!actual.startsWith("KontextTastatur 0.37.0 – Leistungsdiagnose")||
+                    !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||
+                    !actual.endsWith(PredictionTimings.debugReport())||
+                    !actual.contains("2,500,0,0,0,0,0,0,0,0,0,500,0,0,0,0"))
+                    throw new AssertionError("Clipboard did not receive complete latest report");
+            });
+            report.append("PASS: live diagnostic text selectable; polling preserves selection; one-tap copy puts complete current report and both numeric samples in Android clipboard.\n");
+        }finally{
+            checkedUi(()->{
+                if(saved[0]){
+                    if(original[0]!=null)clipboard.setPrimaryClip(original[0]);
+                    else if(android.os.Build.VERSION.SDK_INT>=28)clipboard.clearPrimaryClip();
+                }
+                activity.finish();
+            });
+            PredictionTimings.clear();
+        }
+    }
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
+            if(args!=null&&"true".equals(args.getString("debug_copy_only"))){
+                debugCopyCheck(report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             LocalModelStore store=LocalModelStore.get(getTargetContext());
             getTargetContext().getSharedPreferences("keyboard_settings",0).edit().putBoolean("neural_predictions",true).apply();
             store.resume();

@@ -3,6 +3,8 @@ package com.hans.android.adaptivekeyboard;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -14,6 +16,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import android.text.InputType;
 
 /** Simple onboarding and explicit local-data controls. */
@@ -30,13 +33,45 @@ public final class SettingsActivity extends Activity {
         @Override public void run(){
             if(modelStatus==null||isDestroyed())return;
             modelStatus.setText(modelStore.status()+" · "+GemmaEngine.runtimeStatus);
-            if(timingStatus!=null)timingStatus.setText(PredictionTimings.summary());
+            if(timingStatus!=null&&!timingStatus.hasSelection()&&!timingStatus.isPressed()){
+                String latest=PredictionTimings.summary();
+                if(!android.text.TextUtils.equals(timingStatus.getText(),latest))timingStatus.setText(latest);
+            }
             modelDownload.setText(modelStore.isReady()?"Modell ist verfügbar":
                 modelStore.isBusy()&&!modelStore.isPaused()?"Download pausieren":"Download fortsetzen / erneut versuchen");
             modelDownload.setEnabled(!modelStore.isReady());
             modelHandler.postDelayed(this,500);
         }
     };
+    /** Copy only local performance metrics and public hardware/runtime
+     * attributes, never editor text, learned words, clipboard contents,
+     * device identifiers or authentication settings. */
+    private void copyDebugReport(){
+        ClipboardManager clipboard=(ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
+        if(clipboard==null){
+            Toast.makeText(this,"Zwischenablage nicht verfügbar",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String version="unbekannt";
+        try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
+        catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
+        String report="KontextTastatur "+version+" – Leistungsdiagnose\n"+
+            "Model: LFM2.5 230M QAD Q4_0\n"+
+            "Android API: "+android.os.Build.VERSION.SDK_INT+"\n"+
+            "CPU ABI: "+String.join(", ",android.os.Build.SUPPORTED_ABIS)+"\n"+
+            "Available logical processors: "+Runtime.getRuntime().availableProcessors()+"\n"+
+            "Inference threads: "+Math.min(3,Runtime.getRuntime().availableProcessors())+"\n"+
+            "Model status: "+modelStore.status()+"\n"+
+            "Runtime: "+GemmaEngine.runtimeStatus+"\n\n"+
+            PredictionTimings.debugReport();
+        try{
+            clipboard.setPrimaryClip(ClipData.newPlainText("KontextTastatur Debug",report));
+            if(android.os.Build.VERSION.SDK_INT<33)
+                Toast.makeText(this,"Debug-Bericht kopiert",Toast.LENGTH_SHORT).show();
+        }catch(RuntimeException e){
+            Toast.makeText(this,"Debug-Bericht konnte nicht kopiert werden",Toast.LENGTH_LONG).show();
+        }
+    }
     private void refreshLearnedCount() {
         if(history!=null)history.countLearnedWords(count->runOnUiThread(()->{
             if(isDestroyed())return;
@@ -92,7 +127,9 @@ public final class SettingsActivity extends Activity {
         label("LFM2.5 230M (Liquid AI, QAD Q4): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (149,1 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich LFM-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Ein bereits geladenes Gemma-Modell bleibt beim Update gespeichert, wird aber nicht mehr benutzt.",14);
         modelStore=LocalModelStore.get(this);
         modelStatus=new TextView(this);modelStatus.setText(modelStore.status());layout.addView(modelStatus);
+        action("Debug-Bericht kopieren",this::copyDebugReport);
         timingStatus=new TextView(this);timingStatus.setTextSize(13);
+        timingStatus.setTextIsSelectable(true);
         timingStatus.setText(PredictionTimings.summary());layout.addView(timingStatus);
         modelDownload=new Button(this);modelDownload.setAllCaps(false);modelDownload.setText("Modell laden / fortsetzen");
         modelDownload.setOnClickListener(v->{
