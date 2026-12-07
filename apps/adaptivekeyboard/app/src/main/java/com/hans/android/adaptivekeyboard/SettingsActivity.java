@@ -62,7 +62,9 @@ public final class SettingsActivity extends Activity {
             "Available logical processors: "+Runtime.getRuntime().availableProcessors()+"\n"+
             "Inference threads: "+Math.min(3,Runtime.getRuntime().availableProcessors())+"\n"+
             "Model status: "+modelStore.status()+"\n"+
-            "Runtime: "+GemmaEngine.runtimeStatus+"\n\n"+
+            "Runtime: "+GemmaEngine.runtimeStatus+"\n"+
+            "CPU kernel: "+GemmaEngine.runtimeVariant+"\n"+
+            "Context chunk: "+GemmaEngine.PREFILL_CHUNK+" tokens\n\n"+
             PredictionTimings.debugReport();
         try{
             clipboard.setPrimaryClip(ClipData.newPlainText("KontextTastatur Debug",report));

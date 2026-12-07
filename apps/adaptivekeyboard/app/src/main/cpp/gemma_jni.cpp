@@ -108,6 +108,8 @@ struct Engine {
     // Ephemeral, bounded word-path cache. Never persisted, scoped to the
     // exact model prompt and the current editor epoch.
     int optimization=2;
+    int prefillChunk=32;
+    void configurePrefill(int n){prefillChunk=std::clamp(n,8,BATCH);clear();}
     Metrics metrics{};
     std::string tracePrompt;
     std::deque<OpenTrace> openTrace;
@@ -181,13 +183,29 @@ struct Engine {
         if(same==t.size()&&same==cached.size())return true; // retained copy of base logits
         // Refresh logits even if the new prompt is a strict prefix of the old one.
         if(same==t.size()&&same>0)--same;
-        if(!trim(int(same)))same=0;
+        // A cancelled request must not keep an incoherent hybrid state.
+        // Before the first mutation, leave the original complete prefix alone.
+        if(!current())return false;
+        bool reusable=(same==cached.size()&&!cached.empty());
+        if(!trim(int(same))){same=0;reusable=false;}
         metrics.reusedTokens=int64_t(same);
-        for(size_t i=same;i<t.size();){int k=int(std::min<size_t>(BATCH,t.size()-i));
-            if(!current()){clear();return false;}
-            if(!decode(t.data()+i,k,int(i)))return false;i+=k;}
-        const float* l=llama_get_logits_ith(ctx,-1);if(!l){clear();return false;}
-        std::copy(l,l+pieces.size(),logits.begin());cached=std::move(t);return true;
+        // Keep the exact, fully computed prefix and its last-token logits
+        // after every successful chunk. The next request can resume it when
+        // the prompt tokens actually match. An obsolete request is never
+        // allowed to enter the candidate branch calculation.
+        for(size_t i=same;i<t.size();){
+            if(!current()){if(!reusable)clear();return false;}
+            int k=int(std::min<size_t>(prefillChunk,t.size()-i));
+            if(!decode(t.data()+i,k,int(i)))return false;
+            i+=k;
+            const float* l=llama_get_logits_ith(ctx,-1);
+            if(!l){clear();return false;}
+            std::copy(l,l+pieces.size(),logits.begin());
+            cached.assign(t.begin(),t.begin()+i);
+            reusable=true;
+            if(!current())return false;
+        }
+        return true;
     }
     double normalizer(const float* l) const {
         float max=*std::max_element(l,l+pieces.size());
@@ -327,7 +345,9 @@ struct Engine {
         auto stage=totalStart;
         std::vector<Result> out;
         if(tracePrompt!=prompt)clearTrace();
-        if(!prepare(prompt,current)){metrics.total=elapsed_ns(totalStart);return out;}
+        if(!prepare(prompt,current)){
+            metrics.prepare=elapsed_ns(stage);metrics.total=elapsed_ns(totalStart);return out;
+        }
         tracePrompt=prompt;
         metrics.prepare=elapsed_ns(stage);
         stage=Clock::now();
@@ -456,4 +476,8 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_com_hans_android_adaptivekeyboard
         if(env->ExceptionCheck())return nullptr;
         return output(env,words);
     }catch(...){if(engine(ptr))engine(ptr)->clear();return env->ExceptionCheck()?nullptr:output(env,{});}
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_hans_android_adaptivekeyboard_GemmaEngine_nativeConfigurePrefill(JNIEnv*,jclass,jlong ptr,jint chunk){
+    if(engine(ptr))engine(ptr)->configurePrefill(int(chunk));
 }

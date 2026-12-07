@@ -72,7 +72,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             GemmaPrompt.Request q=GemmaPrompt.request("The guitar needs new st","st",Collections.emptyList(),Collections.emptyList());
             e.optimization(0);
             java.util.concurrent.atomic.AtomicInteger checks=new java.util.concurrent.atomic.AtomicInteger();
-            List<GemmaPrompt.ScoredWord> cancelled=e.predict(model,q,6,4,Collections.emptyList(),()->checks.incrementAndGet()<7);
+            List<GemmaPrompt.ScoredWord> cancelled=e.predict(model,q,6,4,Collections.emptyList(),()->checks.incrementAndGet()<9);
             if(!cancelled.isEmpty()||e.metrics()[7]!=1)throw new AssertionError("Cancellation not exercised after first batch: "+checks+" / "+Arrays.toString(e.metrics()));
             List<String> resumed=GemmaPrompt.rankGenerated(Collections.emptyList(),e.predict(model,q,6,4,Collections.emptyList(),()->true),q,3);
             e.clear();
@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.39.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.40.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||
                     !actual.endsWith(PredictionTimings.debugReport())||
                     !actual.contains("2,500,0,0,0,0,0,0,0,0,0,500,0,0,0,0"))
@@ -248,6 +248,46 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
         }
         report.append("PASS: five ten-word opening rollouts; no Q/Text initial artifact or unsupported triple repetition.\n");
     }
+    private void prefillCheck(File model,StringBuilder report)throws Exception{
+        String prompt="Previously used words and frequencies: file=90, folder=70, settings=60, report=50. Text: I checked the machine this morning. The previous installation is running normally, but I want to verify the newest build. Please open the";
+        GemmaPrompt.Request q=new GemmaPrompt.Request(prompt,"Please open the","rep",
+            Collections.emptyList(),Arrays.asList("report","repository","repeated"));
+        List<String> upper=Collections.singletonList("reply");
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Model not ready for prefill test");
+            List<String> reference=null;
+            for(int chunk:new int[]{128,32,16}){
+                e.prefillChunk(chunk);
+                long started=System.nanoTime();
+                java.util.concurrent.atomic.AtomicInteger checks=new java.util.concurrent.atomic.AtomicInteger();
+                List<GemmaPrompt.ScoredWord> cancelled=e.predict(model,q,6,8,upper,()->checks.incrementAndGet()<6);
+                double cancelMs=(System.nanoTime()-started)/1e6;
+                if(!cancelled.isEmpty()||e.metrics()[7]!=0)
+                    throw new AssertionError("Cancelled prefill produced alternatives");
+                List<String> resumed=GemmaPrompt.rankGenerated(upper,e.predict(model,q,6,8,upper,()->true),q,3);
+                long[] m=e.metrics();
+                if(m[6]!=Math.min(m[5],chunk))throw new AssertionError("Incorrect partial-prefix reuse: "+Arrays.toString(m));
+                e.clear();
+                List<String> fresh=GemmaPrompt.rankGenerated(upper,e.predict(model,q,6,8,upper,()->true),q,3);
+                if(fresh.isEmpty()||!fresh.equals(resumed))throw new AssertionError("Cancelled prefill corrupted output");
+                if(reference==null)reference=fresh;
+                else if(!reference.equals(fresh))throw new AssertionError("Prefill chunk changes the suggested words");
+                e.clear();checks.set(0);
+                e.predict(model,q,6,8,upper,()->checks.incrementAndGet()<6);
+                GemmaPrompt.Request diff=GemmaPrompt.request("Ich habe heute die Ergebnisse überprüft. Jetzt brauche ich die Date","Date",Collections.emptyList(),Arrays.asList("Datei","Dateien"));
+                List<String> diverged=GemmaPrompt.rankGenerated(Collections.emptyList(),
+                    e.predict(model,diff,6,8,Collections.emptyList(),()->true),diff,3);
+                e.clear();
+                List<String> expected=GemmaPrompt.rankGenerated(Collections.emptyList(),
+                    e.predict(model,diff,6,8,Collections.emptyList(),()->true),diff,3);
+                if(expected.isEmpty()||!expected.equals(diverged))throw new AssertionError("Divergent context cache corruption");
+                report.append(String.format(Locale.US,"Chunk %d: canceled after %.1f ms; retained %d/%d tokens; output parity and divergent context passed%n",
+                    chunk,cancelMs,m[6],m[5]));
+            }
+            report.append("CPU kernel: ").append(GemmaEngine.runtimeVariant).append('\n');
+            report.append("PASS: bounded prefill cancellation and exact partial-context reuse.\n");
+        }
+    }
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
@@ -274,6 +314,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
             report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            if(args!=null&&"true".equals(args.getString("prefill_only"))){
+                prefillCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("opening_only"))){
                 openingCheck(model,report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;

@@ -1,6 +1,58 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.39.0 — natural message openings (December 7, 2026)
+## Current version 0.40.0 — interruptible context calculation and ARM acceleration (December 7, 2026)
+
+The owner's 0.39.0 report contained coherent generated text, and 20 timing
+samples with median 767.5 ms. Seven cold-context samples had median 940 ms
+end-to-end and mean context processing 623 ms. Five incrementally extended
+contexts had median 688 ms end-to-end. Fully cached requests without a
+queue delay of at least 100 ms had median 297 ms. Two queue stalls exceeded
+700 ms. Different typing sessions are not controlled speed comparisons.
+
+The native prefill now checks for an obsolete request between chunks of
+32 tokens, rather than processing up to 128 tokens before checking.
+It retains each successfully calculated exact prefix and corresponding
+last-token logits, resumes only when the token prefix really matches,
+and discards incompatible recurrent state before using a new context.
+Obsolete requests do not proceed to candidate generation. The original
+model, prompt policy, candidate scoring, stored history and independent
+rows remain unchanged.
+
+On Nitro, paired comparisons of the 128- and 32-token chunk modes on the
+existing 227 frozen inputs and 235 long personalized typing steps retained
+all target hits (168/227 and 151/235 respectively). Displayed lists were
+identical for 227/227 short cases and 231/235 long steps; floating-point
+differences from different batch shapes changed four long-step lists.
+Raw word lists also differed in some longer cases. No invalid output
+occurred. Median long-step calculation was 149.63 vs 150.23 ms; mean
+cold context processing was 181.46 vs 192.58 ms. Smaller chunks trade a
+modest prefill overhead for earlier cancellation. The 16-token candidate
+was also tested but had greater average cold-context overhead.
+The 52-token cancellation probe returned after 138.1 ms for 128,
+76.7 ms for 32, and 40.8 ms for 16 on Nitro.
+
+An optional ARM64 dot-product runtime is now compiled separately with
+armv8-a+dotprod. A small generic library reads Linux AT_HWCAP ASIMDDP;
+only supported devices load the optimized library. The generic ARM64
+and x86_64 kernels remain packaged. Unsupported hardware and optimized
+library-load failures use the generic runtime. The ARM detector and
+generic binary contain no SDOT/UDOT instructions; the optimized binary
+contains 485 such instructions. CPU kernel and configured chunk size
+are included in the debug report. The optional ARM path has been
+cross-compiled and statically checked, not executed on a physical
+ARM phone. No measured handset speedup is asserted.
+
+All 226 JVM tests passed. Android API 34 x86_64 emulator upgraded in
+place, reused the verified model, and passed focused cancellation,
+partial-context resume, divergent-context isolation, opening and debug
+copy instrumentation. For the 52-token synthetic prompt, cancel after
+the first completed chunk took 625.7 ms (128), 391.7 ms (32), and
+198.9 ms (16); correct results were recovered after resuming or
+changing context. Five ten-word opening rollouts retained their earlier
+quality safeguards. Evidence:
+ /data/var/keyboard-gemma-270m-test/prefill-optimization-20261207.
+
+## Version 0.39.0 — natural message openings (December 7, 2026)
 
 The owner's second 0.38.0 handset report showed a median of 472 ms over
 20 displayed predictions, versus 1387.5 ms in the earlier 0.37.0 report.
