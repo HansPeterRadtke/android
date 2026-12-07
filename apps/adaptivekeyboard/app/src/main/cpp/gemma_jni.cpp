@@ -3,6 +3,9 @@
 #include "llama.h"
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <deque>
+#include <functional>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -79,6 +82,22 @@ struct Piece {
 };
 struct Pick {int id;float score;};
 struct Result {std::string word;float score;bool supplied=false;};
+using Clock=std::chrono::steady_clock;
+int64_t elapsed_ns(Clock::time_point start){
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+}
+struct Metrics {
+    int64_t prepare=0, select=0, decode=0, rank=0, total=0;
+    int64_t promptTokens=0, reusedTokens=0, branchBatches=0, branchTokens=0, cacheHits=0, pruned=0;
+    int64_t values[11];
+    const int64_t* array(){
+        values[0]=prepare;values[1]=select;values[2]=decode;values[3]=rank;values[4]=total;
+        values[5]=promptTokens;values[6]=reusedTokens;values[7]=branchBatches;
+        values[8]=branchTokens;values[9]=cacheHits;values[10]=pruned;
+        return values;
+    }
+};
+struct OpenTrace { int seed; std::string fragment,word; float score; };
 struct Engine {
     llama_model *model=nullptr;llama_context *ctx=nullptr;
     const llama_vocab *vocab=nullptr;
@@ -86,6 +105,25 @@ struct Engine {
     std::vector<int> initial, continuations, boundaries;
     std::vector<llama_token> cached;
     std::vector<float> logits;
+    // Ephemeral, bounded word-path cache. Never persisted, scoped to the
+    // exact model prompt and the current editor epoch.
+    int optimization=2;
+    Metrics metrics{};
+    std::string tracePrompt;
+    std::deque<OpenTrace> openTrace;
+    std::deque<Result> fixedTrace;
+    void clearTrace(){openTrace.clear();fixedTrace.clear();tracePrompt.clear();}
+    void configure(int mode){optimization=std::clamp(mode,0,2);clear();}
+    void rememberOpen(int seed,const std::string& fragment,const std::string& word,float score){
+        if(optimization<2||!std::isfinite(score)||!completeword(word))return;
+        if(openTrace.size()>=128)openTrace.pop_front();
+        openTrace.push_back({seed,fragment,word,score});
+    }
+    void rememberFixed(const std::string& word,float score){
+        if(optimization<2||!std::isfinite(score)||!completeword(word))return;
+        if(fixedTrace.size()>=64)fixedTrace.pop_front();
+        fixedTrace.push_back({word,score,true});
+    }
     ~Engine(){if(ctx)llama_free(ctx);if(model)llama_model_free(model);}
     std::vector<llama_token> tokenize(const std::string& s,bool special) {
         std::vector<llama_token> v(s.size()+16);
@@ -120,7 +158,7 @@ struct Engine {
         }
         return true;
     }
-    void clear(){llama_memory_clear(llama_get_memory(ctx),false);cached.clear();}
+    void clear(){llama_memory_clear(llama_get_memory(ctx),false);cached.clear();clearTrace();}
     bool trim(int n){
         if(!llama_memory_seq_rm(llama_get_memory(ctx),0,n,-1)){clear();return false;}
         return true;
@@ -132,16 +170,21 @@ struct Engine {
         int rc=llama_decode(ctx,batch);llama_batch_free(batch);
         if(rc!=0){clear();return false;}return true;
     }
-    bool prepare(const std::string& prompt) {
+    bool prepare(const std::string& prompt,const std::function<bool()>& current) {
+        if(!current())return false;
         auto t=tokenize(prompt,true);
         if(t.empty())t.push_back(llama_vocab_bos(vocab));
         if(t.size()>CTX-MAX_WORD_TOKENS-8)return false;
         size_t same=0;while(same<t.size()&&same<cached.size()&&t[same]==cached[same])++same;
+        metrics.promptTokens=int64_t(t.size());
+        metrics.reusedTokens=int64_t(same);
         if(same==t.size()&&same==cached.size())return true; // retained copy of base logits
         // Refresh logits even if the new prompt is a strict prefix of the old one.
         if(same==t.size()&&same>0)--same;
         if(!trim(int(same)))same=0;
+        metrics.reusedTokens=int64_t(same);
         for(size_t i=same;i<t.size();){int k=int(std::min<size_t>(BATCH,t.size()-i));
+            if(!current()){clear();return false;}
             if(!decode(t.data()+i,k,int(i)))return false;i+=k;}
         const float* l=llama_get_logits_ith(ctx,-1);if(!l){clear();return false;}
         std::copy(l,l+pieces.size(),logits.begin());cached=std::move(t);return true;
@@ -168,17 +211,53 @@ struct Engine {
     }
     struct Branch {
         int seq;llama_token next;std::string word;float score;
-        std::vector<llama_token> fixed;int depth=0;
+        std::vector<llama_token> fixed;int depth=0;int seed=-1;
     };
     // Parallel continuations share the *same* cached sentence KV cells.
     // The first step batches all candidates; subsequent steps batch only
     // unfinished words. No independent prompt processing or EOS-forcing loop.
+    // The accumulated token log-probability is an upper bound on the final
+    // complete-word score. A lower-bound cutoff can only discard a word
+    // that the original top-limit/floor filter would reject. Never prune
+    // a fixed lexical candidate or an open path that could equal one.
+    bool discard(const Branch& b,const std::vector<Result>& out,
+                 const std::vector<std::string>& protectedWords,int limit)const{
+        if(optimization<1||!b.fixed.empty()||out.empty())return false;
+        const auto lower=fold(b.word);
+        for(const auto& w:protectedWords)if(begins(w,lower))return false;
+        float best=NEG;
+        int higher=0;
+        for(const auto& r:out){
+            best=std::max(best,r.score);
+            if(r.score>b.score+0.0001f)++higher;
+        }
+        // A newly discovered better word only raises the probability floor.
+        return higher>=limit || b.score+0.0001f<std::max(-24.f,best-9.f);
+    }
     bool decode_branches(std::vector<Branch>& active,const std::string& fragment,
-                         std::vector<Result>& out){
+                         std::vector<Result>& out,const std::vector<std::string>& protectedWords,int limit,
+                         const std::function<bool()>& current){
         const int base=int(cached.size());
         auto memory=llama_get_memory(ctx);
         for(auto& b:active)llama_memory_seq_cp(memory,0,b.seq,0,base);
         for(int step=0;step<MAX_WORD_TOKENS&&!active.empty();++step){
+            // A newer revision may arrive during a CPU batch. Keep the
+            // completed prompt but remove every abandoned branch sequence.
+            if(!current()){
+                for(const auto& b:active)llama_memory_seq_rm(memory,b.seq,-1,-1);
+                return false;
+            }
+            auto stage=Clock::now();
+            if(optimization>0){
+                auto end=std::remove_if(active.begin(),active.end(),[&](const Branch& b){
+                    if(!discard(b,out,protectedWords,limit))return false;
+                    llama_memory_seq_rm(memory,b.seq,-1,-1);++metrics.pruned;return true;
+                });
+                active.erase(end,active.end());
+            }
+            metrics.rank+=elapsed_ns(stage);
+            if(active.empty())break;
+            stage=Clock::now();
             llama_batch batch=llama_batch_init(int(active.size()),0,1);
             batch.n_tokens=int(active.size());
             for(int i=0;i<batch.n_tokens;++i){
@@ -186,7 +265,14 @@ struct Engine {
                 batch.n_seq_id[i]=1;batch.seq_id[i][0]=b.seq;batch.logits[i]=1;
             }
             int rc=llama_decode(ctx,batch);llama_batch_free(batch);
+            metrics.decode+=elapsed_ns(stage);
+            ++metrics.branchBatches;metrics.branchTokens+=int64_t(active.size());
             if(rc!=0){clear();return false;}
+            if(!current()){
+                for(const auto& b:active)llama_memory_seq_rm(memory,b.seq,-1,-1);
+                return false;
+            }
+            stage=Clock::now();
             std::vector<Branch> pending;pending.reserve(active.size());
             for(size_t i=0;i<active.size();++i){
                 auto& b=active[i];const float* l=llama_get_logits_ith(ctx,int(i));
@@ -199,7 +285,9 @@ struct Engine {
                     if(size_t(b.depth+1)<b.fixed.size()){
                         b.next=b.fixed[b.depth+1];b.score+=float(l[b.next]-z);
                     }else{
-                        keepword(out,b.word,b.score+boundary_logprob(l,z),true);done=true;
+                        const float score=b.score+boundary_logprob(l,z);
+                        if(keepword(out,b.word,score,true))rememberFixed(b.word,score);
+                        done=true;
                     }
                 }else{
                     const bool canEnd=begins(lower,fragment)&&completeword(b.word);
@@ -213,7 +301,9 @@ struct Engine {
                     }
                     if(canEnd&&(next<0||end>=float(value-z)||
                                 (step==MAX_WORD_TOKENS-1&&end>-2.3f))){
-                        keepword(out,b.word,b.score+end);done=true;
+                        const float score=b.score+end;
+                        if(keepword(out,b.word,score))rememberOpen(b.seed,fragment,b.word,score);
+                        done=true;
                     }else if(next<0||step==MAX_WORD_TOKENS-1){
                         done=true;
                     }else{
@@ -224,14 +314,23 @@ struct Engine {
                 else{++b.depth;pending.push_back(std::move(b));}
             }
             active=std::move(pending);
+            metrics.rank+=elapsed_ns(stage);
         }
         for(const auto& b:active)llama_memory_seq_rm(memory,b.seq,-1,-1);
         return true;
     }
     std::vector<Result> predict(const std::string& prompt,const std::string& fragment,
-                                const std::vector<std::string>& candidates,int limit) {
+                                const std::vector<std::string>& candidates,int limit,
+                                const std::function<bool()>& current=[](){return true;}) {
+        metrics=Metrics{};
+        auto totalStart=Clock::now();
+        auto stage=totalStart;
         std::vector<Result> out;
-        if(!prepare(prompt))return out;
+        if(tracePrompt!=prompt)clearTrace();
+        if(!prepare(prompt,current)){metrics.total=elapsed_ns(totalStart);return out;}
+        tracePrompt=prompt;
+        metrics.prepare=elapsed_ns(stage);
+        stage=Clock::now();
         const double z=normalizer(logits.data());
         const auto f=fold(fragment);
         const bool bare=prompt.empty();
@@ -245,12 +344,28 @@ struct Engine {
         std::vector<Branch> active;active.reserve(SEQUENCES-1);
         for(size_t i=0;i<max;++i){
             int id=picks[i].id;
+            // Under a stricter prefix, a previously winning greedy path is
+            // unchanged if its completed word still satisfies that prefix.
+            // Every previously chosen token remains eligible, and stopping
+            // earlier cannot become legal when the prefix gets longer.
+            if(optimization>=2){
+                auto it=std::find_if(openTrace.rbegin(),openTrace.rend(),[&](const OpenTrace& t){
+                    return t.seed==id&&begins(f,t.fragment)&&begins(fold(t.word),f);
+                });
+                if(it!=openTrace.rend()){
+                    keepword(out,it->word,it->score);++metrics.cacheHits;continue;
+                }
+            }
             active.push_back({int(active.size()+1),llama_token(id),
-                bare?pieces[id].raw:pieces[id].word,float(logits[id]-z),{},0});
+                bare?pieces[id].raw:pieces[id].word,float(logits[id]-z),{},0,id});
         }
         // Real lexical/learned spelling candidates use a complete token path,
         // sharing the same prompt and batched inference as new words.
         int tested=0;
+        std::vector<std::string> protectedWords;
+        // A candidate may later promote an open word to supplied=true, which
+        // changes its floor eligibility. Conservatively protect all candidates.
+        for(const auto& w:candidates)protectedWords.push_back(fold(w));
         for(const auto& w:candidates){
             if(tested>=4||active.size()>=SEQUENCES-1)break;
             if(!completeword(w))continue;
@@ -258,10 +373,19 @@ struct Engine {
             if(t.empty()||t.size()>MAX_WORD_TOKENS)continue;
             std::string reconstructed;for(auto id:t)reconstructed+=pieces[id].raw;
             if(reconstructed!=text)continue;
-            ++tested;auto first=t[0];float score=float(logits[first]-z);
-            active.push_back({int(active.size()+1),first,w,score,std::move(t),0});
+            ++tested;
+            if(optimization>=2){
+                auto it=std::find_if(fixedTrace.rbegin(),fixedTrace.rend(),[&](const Result& r){return r.word==w;});
+                if(it!=fixedTrace.rend()){
+                    keepword(out,it->word,it->score,true);++metrics.cacheHits;continue;
+                }
+            }
+            auto first=t[0];float score=float(logits[first]-z);
+            active.push_back({int(active.size()+1),first,w,score,std::move(t),0,-1});
         }
-        if(!decode_branches(active,f,out))return {};
+        metrics.select=elapsed_ns(stage);
+        if(!current()||!decode_branches(active,f,out,protectedWords,limit,current)){metrics.total=elapsed_ns(totalStart);return {};}
+        stage=Clock::now();
         std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.score>b.score;});
         // Don't force bizarre continuations simply because six slots exist.
         // Confirmed history is independent; real spelling candidates remain
@@ -274,6 +398,8 @@ struct Engine {
             }),out.end());
         }
         if(out.size()>size_t(limit))out.resize(limit);
+        metrics.rank+=elapsed_ns(stage);
+        metrics.total=elapsed_ns(totalStart);
         return out;
     }
 };
@@ -297,3 +423,37 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_com_hans_android_adaptivekeyboard
 }
 extern "C" JNIEXPORT void JNICALL Java_com_hans_android_adaptivekeyboard_GemmaEngine_nativeClear(JNIEnv*,jclass,jlong ptr){if(engine(ptr))engine(ptr)->clear();}
 extern "C" JNIEXPORT void JNICALL Java_com_hans_android_adaptivekeyboard_GemmaEngine_nativeClose(JNIEnv*,jclass,jlong ptr){delete engine(ptr);}
+
+extern "C" JNIEXPORT void JNICALL Java_com_hans_android_adaptivekeyboard_GemmaEngine_nativeConfigure(JNIEnv*,jclass,jlong ptr,jint mode){
+    if(engine(ptr))engine(ptr)->configure(mode);
+}
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_hans_android_adaptivekeyboard_GemmaEngine_nativeMetrics(JNIEnv* env,jclass,jlong ptr){
+    jlongArray a=env->NewLongArray(11);
+    if(engine(ptr)&&a){
+        auto v=engine(ptr)->metrics.array();
+        jlong values[11];for(int i=0;i<11;++i)values[i]=jlong(v[i]);
+        env->SetLongArrayRegion(a,0,11,values);
+    }
+    return a;
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL Java_com_hans_android_adaptivekeyboard_GemmaEngine_nativePredictCancelable(JNIEnv* env,jclass,jlong ptr,jbyteArray prompt,jbyteArray fragment,jobjectArray candidates,jint limit,jobject supplier){
+    try{
+        auto p=engine(ptr);if(!p||!supplier)return output(env,{});
+        jclass cls=env->GetObjectClass(supplier);
+        jmethodID method=env->GetMethodID(cls,"getAsBoolean","()Z");
+        env->DeleteLocalRef(cls);
+        if(!method)return nullptr;
+        // Only the calling Java inference thread checks this predicate.
+        // Neither the Java object nor JNIEnv survives this native call.
+        auto current=[&](){return !env->ExceptionCheck() && env->CallBooleanMethod(supplier,method)==JNI_TRUE && !env->ExceptionCheck();};
+        std::vector<std::string> cs;
+        if(candidates)for(int i=0;i<env->GetArrayLength(candidates)&&i<16;++i){
+            auto item=(jbyteArray)env->GetObjectArrayElement(candidates,i);
+            cs.push_back(bytes(env,item));env->DeleteLocalRef(item);
+        }
+        auto words=p->predict(bytes(env,prompt),bytes(env,fragment),cs,std::clamp(int(limit),1,12),current);
+        if(env->ExceptionCheck())return nullptr;
+        return output(env,words);
+    }catch(...){if(engine(ptr))engine(ptr)->clear();return env->ExceptionCheck()?nullptr:output(env,{});}
+}

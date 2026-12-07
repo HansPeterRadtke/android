@@ -169,6 +169,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
 
     @Override public void onCreate() {
         super.onCreate();active=this;
+        PredictionTimings.clear();
         predictions=new PredictionModel();database=new LearningDatabase(this);
         localModelStore=LocalModelStore.get(this);
         localModelReady=()->handler.post(()->{if(active==this)refreshSuggestions();});
@@ -285,6 +286,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(clipboardManager!=null)clipboardManager.addPrimaryClipChangedListener(clipListener);
     }
     @Override public void onDestroy() {
+        predictionRevision++;localModelEpoch++;
         selectionSpacing.clear();
         spacingPendingSymbol="";
         finishTypedDraft();
@@ -831,10 +833,11 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     }
     private void refreshSuggestions() {
         final int revision=++predictionRevision;
+        final long requestedAt=android.os.SystemClock.elapsedRealtimeNanos();
         if(scheduledSnapshot!=null)handler.removeCallbacks(scheduledSnapshot);
         if(scheduledNeural!=null)handler.removeCallbacks(scheduledNeural);
         if(scheduledPendingControls!=null)handler.removeCallbacks(scheduledPendingControls);
-        scheduledSnapshot=() -> calculateSuggestions(revision);
+        scheduledSnapshot=() -> calculateSuggestions(revision,requestedAt);
         handler.postDelayed(scheduledSnapshot,REFRESH_DELAY_MS);
         // Slow editors and neural inference can take seconds. Never leave
         // clickable suggestions that belong to the previous cursor context.
@@ -867,7 +870,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     }
 
     /** No blocking editor IPC is allowed on the keyboard input/UI thread. */
-    private void calculateSuggestions(int revision) {
+    private void calculateSuggestions(int revision,long requestedAt) {
         if(revision!=predictionRevision || active!=this || suggestions[0]==null)return;
         if(typingKind()==EditorPolicy.Kind.URI || typingKind()==EditorPolicy.Kind.EMAIL) {
             updateSuggestionButtons(Collections.emptyList(),"","",false,revision);
@@ -951,6 +954,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             // Publish only the upper statistical row immediately. The lower
             // row cannot contain a statistical prediction, even while waiting.
             final List<String> statistical=SuggestionSlots.upper(ranked);
+            final long rankedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(active!=this || revision!=predictionRevision)return;
                 uiSnapshotCount++;uiSnapshotTotalNs+=took;
@@ -980,6 +984,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
             final GemmaPrompt.Request localModelRequest=GemmaPrompt.request(before,context.prefix,history,spellings);
+            final long preparedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(revision!=predictionRevision)return;
                 scheduledNeural=() -> {
@@ -990,23 +995,34 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                         // Ask for six scored alternatives to allow exclusion of
                         // the three words already displayed in the upper row.
                         List<GemmaPrompt.ScoredWord> generated=localEngine.predict(localModelFile,localModelRequest,
-                            6,epoch,statistical);
+                            6,epoch,statistical,()->revision==predictionRevision&&epoch==localModelEpoch);
                         if(revision!=predictionRevision||epoch!=localModelEpoch)return;
                         List<String> lower=GemmaPrompt.rankGenerated(statistical,generated,
                             localModelRequest,SuggestionSlots.ROW_COUNT);
+                        final long inferenceEnd=android.os.SystemClock.elapsedRealtimeNanos();
+                        final long[] metrics=localEngine.metrics();
                         android.util.Log.i("KeyboardLocalModel","Prediction candidates="+generated.size()+
-                            " lower="+lower.size()+" total_ms="+
-                            ((android.os.SystemClock.elapsedRealtimeNanos()-start)/1000000));
+                            " lower="+lower.size()+" total_ms="+((inferenceEnd-start)/1000000)+
+                            " context_ms="+(metrics[0]/1000000)+" token_ms="+(metrics[2]/1000000)+
+                            " selection_ms="+((metrics[1]+metrics[3])/1000000)+
+                            " reused_paths="+metrics[9]+" pruned_paths="+metrics[10]);
                         handler.post(()->{
                             if(active==this&&revision==predictionRevision&&epoch==localModelEpoch&&
                                 !typingSensitive()&&!privateMode&&neuralEnabled()&&
                                 KeyboardLayoutPolicy.predictsIn(mode)){
                                 updateLlmRow(lower,revision);
+                                if(!lower.isEmpty()&&metrics[4]>0&&lastCandidateRevision==revision){
+                                    PredictionTimings.record(new PredictionTimings.Sample(
+                                        requestedAt,started,took,rankedAt,preparedAt,start,
+                                        inferenceEnd,android.os.SystemClock.elapsedRealtimeNanos(),metrics));
+                                }
                             }
                         });
                     });
                 };
-                handler.postDelayed(scheduledNeural,25);
+                // The editor debounce already coalesces rapid typing. Do not
+                // add another artificial delay after the request is prepared.
+                handler.post(scheduledNeural);
             });
         });
     }

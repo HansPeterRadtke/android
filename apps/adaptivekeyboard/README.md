@@ -1,6 +1,45 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.35.0 — LFM2.5 230M QAD Q4 (December 7, 2026)
+## Current version 0.36.0 — prediction latency optimization (December 7, 2026)
+
+The same LFM2.5 230M QAD Q4 model, statistical upper row, prompt, dictionary,
+word constraints and model file identity are retained. The native decoder now
+abandons open candidate paths once their nonincreasing probability bound
+cannot pass the original result limit or quality floor. Dictionary candidates
+and open paths that could match them are protected. A bounded, prompt-local
+in-memory cache reuses completed paths when the exact context is unchanged
+and a stricter prefix still matches the cached word. No new history is stored
+and editor epoch changes invalidate cached context. Obsolete inference checks
+the active editor revision between native batches and removes abandoned
+branch sequences. The extra 25 ms post-statistical scheduling delay is removed.
+
+Settings show the median of the latest 20 displayed LLM predictions and a
+stage breakdown of the most recent prediction from scheduling through display.
+The diagnostic records only numeric durations and counts, not typed text.
+No new model download is needed when upgrading from 0.35.0.
+
+Verification: all 220 JVM tests passed, including diagnostic timing and
+bounded sample retention. On Nitro, all 227 frozen benchmark inputs and 202
+synthetic sequential typing steps produced identical displayed and raw
+candidate word lists before and after the optimization. Cold-context median
+was 211.39 -> 158.65 ms; typing-stream median was 134.21 -> 94.21 ms; the 142
+unchanged-prompt steps were 145.26 -> 91.92 ms. The host benchmark uses the
+same LFM weights and decoder with the previously used compatible CPU runtime,
+not a physical phone.
+
+Android API 34 x86_64 emulator upgraded in place, verified and reused the
+existing model, passed 67/67 paired typing-step output comparisons and
+successfully cancelled stale inference after one alternative batch, then
+reproduced cold output. Median latency 583.4 -> 418.0 ms; same-prompt median
+640.6 -> 421.8 ms. Baseline mean alternative-path inference was 601.81 of
+664.34 ms total. Ordinary IME typing also showed the new timing readout,
+including reused and pruned paths. The emulator fixture database, preferences
+and default IME were restored. Both ARM64 and x86_64 native libraries were
+compiled, but the actual ARM handset speed is not measured. The generic
+ARM CPU target is unchanged. Evidence:
+ /data/var/keyboard-gemma-270m-test/latency-optimization-20261207.
+
+## Version 0.35.0 — LFM2.5 230M QAD Q4 (December 7, 2026)
 
 The selected local model is now Liquid AI LFM2.5 230M QAD Q4_0, acquired
 from the publisher's immutable GGUF repository revision

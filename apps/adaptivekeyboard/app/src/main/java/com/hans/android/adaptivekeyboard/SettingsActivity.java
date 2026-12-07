@@ -22,7 +22,7 @@ public final class SettingsActivity extends Activity {
     private TextView learnedCount;
     private LearningDatabase history;
     private LocalModelStore modelStore;
-    private TextView modelStatus;
+    private TextView modelStatus, timingStatus;
     private Button modelDownload;
     private CheckBox neuralCheck;
     private final android.os.Handler modelHandler=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -30,6 +30,7 @@ public final class SettingsActivity extends Activity {
         @Override public void run(){
             if(modelStatus==null||isDestroyed())return;
             modelStatus.setText(modelStore.status()+" · "+GemmaEngine.runtimeStatus);
+            if(timingStatus!=null)timingStatus.setText(PredictionTimings.summary());
             modelDownload.setText(modelStore.isReady()?"Modell ist verfügbar":
                 modelStore.isBusy()&&!modelStore.isPaused()?"Download pausieren":"Download fortsetzen / erneut versuchen");
             modelDownload.setEnabled(!modelStore.isReady());
@@ -91,6 +92,8 @@ public final class SettingsActivity extends Activity {
         label("LFM2.5 230M (Liquid AI, QAD Q4): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (149,1 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich LFM-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Ein bereits geladenes Gemma-Modell bleibt beim Update gespeichert, wird aber nicht mehr benutzt.",14);
         modelStore=LocalModelStore.get(this);
         modelStatus=new TextView(this);modelStatus.setText(modelStore.status());layout.addView(modelStatus);
+        timingStatus=new TextView(this);timingStatus.setTextSize(13);
+        timingStatus.setText(PredictionTimings.summary());layout.addView(timingStatus);
         modelDownload=new Button(this);modelDownload.setAllCaps(false);modelDownload.setText("Modell laden / fortsetzen");
         modelDownload.setOnClickListener(v->{
             if(modelStore.isBusy()&&!modelStore.isPaused())modelStore.pause();

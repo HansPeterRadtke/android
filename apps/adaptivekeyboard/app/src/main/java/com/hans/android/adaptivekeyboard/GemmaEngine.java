@@ -13,6 +13,13 @@ final class GemmaEngine implements AutoCloseable {
     private long handle;
     private boolean failed;
     private long editorEpoch=-1;
+    private long[] lastMetrics=new long[11];
+    private int optimization=2;
+    void optimization(int mode){
+        optimization=mode;
+        if(handle!=0){nativeConfigure(handle,mode);editorEpoch=-1;}
+    }
+    long[] metrics(){return lastMetrics.clone();}
     static volatile String runtimeStatus="Noch nicht gestartet";
     private static boolean loadLibrary(){
         try{System.loadLibrary("kontextgemma");return true;}
@@ -27,6 +34,7 @@ final class GemmaEngine implements AutoCloseable {
             long t=System.nanoTime();
             handle=nativeOpen(utf8(file.getAbsolutePath()),Math.min(3,java.lang.Runtime.getRuntime().availableProcessors()));
             failed=handle==0;
+            if(!failed)nativeConfigure(handle,optimization);
             runtimeStatus=failed?"Laufzeit nicht verfügbar":"Lokale Laufzeit bereit";
             if(!failed)Log.i("KeyboardLocalModel","Local runtime loaded "+file.getName()+" in "+((System.nanoTime()-t)/1000000)+" ms");
             return !failed;
@@ -34,7 +42,13 @@ final class GemmaEngine implements AutoCloseable {
     }
     List<GemmaPrompt.ScoredWord> predict(File file,GemmaPrompt.Request request,int count,
                                          long epoch,List<String> confirmed){
-        if(!ready(file))return Collections.emptyList();
+        return predict(file,request,count,epoch,confirmed,null);
+    }
+    List<GemmaPrompt.ScoredWord> predict(File file,GemmaPrompt.Request request,int count,
+                                         long epoch,List<String> confirmed,java.util.function.BooleanSupplier current){
+        lastMetrics=new long[11];
+        if(current!=null&&!current.getAsBoolean())return Collections.emptyList();
+        if(!ready(file)||(current!=null&&!current.getAsBoolean()))return Collections.emptyList();
         try{
             if(editorEpoch!=epoch){clear();editorEpoch=epoch;}
             java.util.Set<String> already=new java.util.HashSet<>();
@@ -43,7 +57,10 @@ final class GemmaEngine implements AutoCloseable {
             for(String word:request.candidates)if(!already.contains(TextContext.normalize(word)))scoring.add(word);
             byte[][] choices=new byte[scoring.size()][];
             for(int i=0;i<choices.length;i++)choices[i]=utf8(scoring.get(i));
-            byte[][] raw=nativePredict(handle,utf8(request.prompt),utf8(request.fragment),choices,count);
+            byte[][] raw=current==null?
+                nativePredict(handle,utf8(request.prompt),utf8(request.fragment),choices,count):
+                nativePredictCancelable(handle,utf8(request.prompt),utf8(request.fragment),choices,count,current);
+            lastMetrics=nativeMetrics(handle);
             List<GemmaPrompt.ScoredWord> result=new ArrayList<>();
             if(raw==null)return result;
             for(byte[] b:raw){
@@ -58,6 +75,9 @@ final class GemmaEngine implements AutoCloseable {
     }
     void clear(){if(handle!=0)nativeClear(handle);editorEpoch=-1;}
     @Override public void close(){if(handle!=0){nativeClose(handle);handle=0;}editorEpoch=-1;failed=false;runtimeStatus="Noch nicht gestartet";}
+    private static native byte[][] nativePredictCancelable(long handle,byte[] prompt,byte[] fragment,byte[][] candidates,int limit,java.util.function.BooleanSupplier current);
+    private static native void nativeConfigure(long handle,int mode);
+    private static native long[] nativeMetrics(long handle);
     private static native long nativeOpen(byte[] path,int threads);
     private static native byte[][] nativePredict(long handle,byte[] prompt,byte[] fragment,byte[][] candidates,int limit);
     private static native void nativeClear(long handle);
