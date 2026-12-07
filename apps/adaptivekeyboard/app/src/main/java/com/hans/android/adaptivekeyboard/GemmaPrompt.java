@@ -150,6 +150,99 @@ final class GemmaPrompt {
             (actual.prompt.equals(actual.completed)?"Text: ":"")+actual.prompt;
         return new Request(prompt,actual.completed,actual.fragment,actual.evidence,actual.candidates);
     }
+    /** Ephemeral per-editor conditioning. Keep the history header stable
+     * while actual text grows, without freezing the current word candidates.
+     * Refresh on a sentence boundary, an edit, a changed model/editor, the
+     * first available topical phrase, or a bounded number of new words.
+     */
+    static final int PERSONAL_CONTEXT_WINDOW=6;
+    static final double REPETITION_STRENGTH=1.0;
+    static final class Session {
+        private PredictionModel owner;
+        private long epoch=Long.MIN_VALUE;
+        private String previous="",header="";
+        private int anchorWords;
+        private boolean topical;
+        synchronized void clear(){
+            owner=null;epoch=Long.MIN_VALUE;previous="";header="";anchorWords=0;topical=false;
+        }
+        synchronized Request stabilize(PredictionModel model,long editorEpoch,Request fresh,int window){
+            return stabilize(model,editorEpoch,fresh,window,()->true);
+        }
+        synchronized Request stabilize(PredictionModel model,long editorEpoch,Request fresh,int window,
+                                        java.util.function.BooleanSupplier current){
+            // A worker superseded by an editor or privacy transition must
+            // not reintroduce a just-cleared private conditioning header.
+            if(!current.getAsBoolean())return fresh;
+            String completed=fresh.completed;
+            String h=fresh.prompt.endsWith(completed)?
+                fresh.prompt.substring(0,fresh.prompt.length()-completed.length()):null;
+            int words=wordCount(completed);
+            boolean hasTopic=h!=null&&h.startsWith("Previously used phrases: ");
+            boolean extendsText=completed.equals(previous)||
+                (!previous.isEmpty()&&completed.startsWith(previous+" "));
+            boolean newSentence=GrammarTokens.lastSentenceStart(completed)!=GrammarTokens.lastSentenceStart(previous);
+            if(owner!=model||epoch!=editorEpoch||h==null||!extendsText||
+                words<=2||wordCount(previous)<=2||newSentence||
+                words-anchorWords>=window||(!topical&&hasTopic)){
+                owner=model;epoch=editorEpoch;header=h==null?"":h;
+                anchorWords=words;topical=hasTopic;
+            }
+            previous=completed;
+            if(h==null)return fresh;
+            return new Request(header+completed,completed,fresh.fragment,fresh.evidence,fresh.candidates);
+        }
+        private static int wordCount(String text){
+            int n=0;for(GrammarTokens.Token t:GrammarTokens.tokenize(text))if(t.word)n++;
+            return n;
+        }
+    }
+
+    private static final Set<String> COMMON_REPETITION_WORDS=Set.of(
+        "that","this","these","those","with","from","have","will","would","could","should","shall",
+        "they","them","their","there","then","than","when","where","what","which","your","some",
+        "more","most","such","also","only","into","over","been","being","were","very","just",
+        "aber","auch","eine","einen","einem","einer","eines","dies","diese","dieser","dieses",
+        "dass","wenn","dann","noch","nicht","sich","sein","seine","ihre","ihren","ihrem",
+        "haben","hatte","wird","werden","wurde","würde","kann","können","soll","sollen",
+        "muss","müssen","oder","mehr","sehr","nach","über","unter","beim","durch","damit",
+        "hier","dort","weil","welche","welcher","unser","unsere","euch","ihnen","wieder");
+    /** A soft model-score adjustment, never an unscored statistical
+     * fallback. Repeated content words and repeated sequences are
+     * discouraged only for untyped next-word proposals. */
+    static double repetitionPenalty(Request request,String word){
+        if(!request.fragment.isEmpty())return 0;
+        String key=norm(word);
+        List<String> context=new ArrayList<>();
+        for(GrammarTokens.Token t:GrammarTokens.tokenize(request.completed))if(t.word)context.add(norm(t.text));
+        int n=context.size();if(n==0)return 0;
+        int start=Math.max(0,n-22),occurrences=0,nearest=100;
+        double penalty=0;
+        for(int i=start;i<n;i++)if(context.get(i).equals(key)){
+            occurrences++;nearest=n-i;
+        }
+        boolean content=key.length()>=4&&!COMMON_REPETITION_WORDS.contains(key);
+        if(content){
+            if(occurrences>=2)penalty+=Math.min(3.8,1.15*occurrences);
+            if(nearest<=4)penalty+=1.2;
+        }
+        if(context.get(n-1).equals(key))penalty+=2.8;
+        int pairs=0,triples=0;
+        for(int i=start;i<n-1;i++){
+            if(context.get(i).equals(context.get(n-1))&&context.get(i+1).equals(key))pairs++;
+            if(n>=2&&i+2<n&&context.get(i).equals(context.get(n-2))&&
+               context.get(i+1).equals(context.get(n-1))&&context.get(i+2).equals(key))triples++;
+        }
+        if(pairs>0&&(content||pairs>1))penalty+=Math.min(3,1.1*pairs);
+        if(triples>0)penalty+=Math.min(4,2.0*triples);
+        // Respect independently typed contextual habits. Legacy transition
+        // counts include both input sources, so do not claim a triple was
+        // manually typed merely because the word itself was.
+        for(Evidence e:request.evidence)if(norm(e.word).equals(key)&&e.triple>=2&&e.typed-e.selected>=2){
+            penalty*=.45;break;
+        }
+        return Math.min(7,penalty);
+    }
     private static String openingLanguage(PredictionModel model,String before,TextContext tc,List<Evidence> stable){
         String language=LanguageContext.detect(before,model);
         if(!tc.previous.isEmpty())return language;
@@ -192,6 +285,10 @@ final class GemmaPrompt {
      * lower-row fallback or used to displace an upper-row suggestion. */
     static List<String> rankGenerated(List<String> statistics,List<ScoredWord> generated,
                                       Request request,int limit){
+        return rankGenerated(statistics,generated,request,limit,0);
+    }
+    static List<String> rankGenerated(List<String> statistics,List<ScoredWord> generated,
+                                      Request request,int limit,double repetitionStrength){
         Set<String> excluded=new HashSet<>();
         for(String word:statistics)excluded.add(norm(word));
         Map<String,Double> scores=new HashMap<>();
@@ -210,6 +307,7 @@ final class GemmaPrompt {
             // Exact-prefix open model generation remains unrestricted.
             if(!exact(w.word,request.fragment)&&request.candidates.stream().noneMatch(c->norm(c).equals(key)))continue;
             double score=w.logProbability-(exact(w.word,request.fragment)?0:2.0);
+            if(repetitionStrength>0)score-=repetitionStrength*repetitionPenalty(request,w.word);
             if(!scores.containsKey(key)||scores.get(key)<score){scores.put(key,score);forms.put(key,w.word);}
         }
         List<String> ranked=new ArrayList<>(scores.keySet());

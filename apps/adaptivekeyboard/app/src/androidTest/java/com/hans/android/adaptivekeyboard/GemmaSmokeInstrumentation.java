@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.41.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.42.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||
                     !actual.contains("Saved unique words:")||!actual.contains("Selected suggestion uses:")||
                     !actual.endsWith(PredictionTimings.debugReport())||
@@ -373,6 +373,43 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
         }
         report.append("PASS: actual observed personal phrase reaches native inference and complete context remains reusable.\n");
     }
+    private void continuousContextCheck(File model,StringBuilder report)throws Exception{
+        PredictionModel p=new PredictionModel();
+        GemmaPrompt.Session session=new GemmaPrompt.Session();
+        String[] texts={"The archive needs checking","The archive needs checking after",
+            "The archive needs checking after the","The archive needs checking after the update"};
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Model not ready");
+            int reused=0;
+            String previous=null;
+            for(int i=0;i<texts.length;i++){
+                String text=texts[i];
+                GemmaPrompt.Request fresh=new GemmaPrompt.Request(
+                    "Previously used words and frequencies: archive="+(10+i)+". Text: "+text,
+                    text,"",Collections.emptyList(),Collections.emptyList());
+                GemmaPrompt.Request req=session.stabilize(p,42,fresh,GemmaPrompt.PERSONAL_CONTEXT_WINDOW);
+                if(previous!=null&&!req.prompt.startsWith(previous+" "))
+                    throw new AssertionError("Stable prompt lost append-only context");
+                List<String> lower=GemmaPrompt.rankGenerated(Collections.emptyList(),
+                    e.predict(model,req,6,42,Collections.emptyList(),()->true),req,3,GemmaPrompt.REPETITION_STRENGTH);
+                long[] m=e.metrics();
+                if(lower.isEmpty())throw new AssertionError("Empty continuous predictions");
+                if(i>0){
+                    if(m[6]<=0||m[6]>=m[5])throw new AssertionError("Context was not incrementally reused: "+Arrays.toString(m));
+                    reused++;
+                }
+                report.append("Synthetic append ").append(i).append(": reused ").append(m[6]).append('/').append(m[5]).append(" tokens, ").append(lower).append('\n');
+                previous=req.prompt;
+            }
+            if(reused!=3)throw new AssertionError("Incomplete context reuse");
+            GemmaPrompt.Request next=new GemmaPrompt.Request("A casual message: Please check this","Please check this","",
+                Collections.emptyList(),Collections.emptyList());
+            session.clear();
+            GemmaPrompt.Request fresh=session.stabilize(p,43,next,GemmaPrompt.PERSONAL_CONTEXT_WINDOW);
+            if(!fresh.prompt.equals(next.prompt))throw new AssertionError("Previous editor conditioning leaked");
+        }
+        report.append("PASS: model context reused across three complete word appends; refreshed personal evidence and editor isolation retained.\n");
+    }
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
@@ -403,6 +440,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
             report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            if(args!=null&&"true".equals(args.getString("continuous_context_only"))){
+                continuousContextCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("personalization_only"))){
                 personalizedContextCheck(model,report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;

@@ -86,6 +86,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     private static final int REFRESH_DELAY_MS=55;
     // The selected local model is acquired separately from the APK and remains CPU-local.
     private final GemmaEngine localEngine=new GemmaEngine();
+    private final GemmaPrompt.Session promptSession=new GemmaPrompt.Session();
     private LocalModelStore localModelStore;
     private Runnable localModelReady;
     private volatile long localModelEpoch;
@@ -286,7 +287,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(clipboardManager!=null)clipboardManager.addPrimaryClipChangedListener(clipListener);
     }
     @Override public void onDestroy() {
-        predictionRevision++;localModelEpoch++;
+        predictionRevision++;localModelEpoch++;promptSession.clear();
         selectionSpacing.clear();
         spacingPendingSymbol="";
         finishTypedDraft();
@@ -318,12 +319,15 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(active!=null) {
             boolean next=active.getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
             if(next!=active.privateMode){
-                active.localModelEpoch++;active.predictions.clearPersonalContext();
+                active.localModelEpoch++;active.promptSession.clear();active.predictions.clearPersonalContext();
                 active.neuralWorker.execute(active.localEngine::clear);
             }
             active.privateMode=next;
             if(active.localModelStore!=null&&active.neuralEnabled())active.localModelStore.ensure();
-            if(!active.neuralEnabled())active.neuralWorker.execute(active.localEngine::close);
+            if(!active.neuralEnabled()){
+                active.localModelEpoch++;active.promptSession.clear();
+                active.neuralWorker.execute(active.localEngine::close);
+            }
             active.refreshSuggestions();
         }
     }
@@ -331,6 +335,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(active!=null) {
             active.draft.reset();active.clearSavedDraft();
             active.selectionSpacing.clear();active.spacingPendingSymbol="";
+            active.localModelEpoch++;active.promptSession.clear();
+            active.neuralWorker.execute(active.localEngine::clear);
             active.predictions.clearLearningData();
             active.tokenHistory=new TokenHistory();
             active.symbolRun.clear();
@@ -481,7 +487,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
            level!=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN &&
            !neuralWorker.isShutdown()){
-            localModelEpoch++;
+            localModelEpoch++;promptSession.clear();
             neuralWorker.execute(localEngine::close);
         }
     }
@@ -498,7 +504,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         boolean sameField=restarting && sameIdentity && info.inputType==attribute.inputType &&
             editorKind==nextKind && sensitive==nextSensitive;
         if(!sameField) {
-            localModelEpoch++;
+            localModelEpoch++;promptSession.clear();
             predictions.clearPersonalContext();
             neuralWorker.execute(localEngine::clear);
             selectionSpacing.clear();spacingPendingSymbol="";
@@ -558,7 +564,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         refreshSettings();captureClipboard();refreshSuggestions();
     }
     @Override public void onFinishInput() {
-        localModelEpoch++;
+        localModelEpoch++;promptSession.clear();
         predictions.clearPersonalContext();
         if(!neuralWorker.isShutdown())neuralWorker.execute(localEngine::clear);
         symbolRun.clear();
@@ -647,6 +653,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         }
     }
     private void editorCleared() {
+        localModelEpoch++;promptSession.clear();
         selectionSpacing.clear();spacingPendingSymbol="";
         finishTypedDraft();draft.reset();clearSavedDraft();
     }
@@ -694,7 +701,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         toolbarAction(privateMode?"🔒":"◉","Privatmodus",() -> {
             draft.reset();clearSavedDraft();
             privateMode=!privateMode;
-            localModelEpoch++;
+            localModelEpoch++;promptSession.clear();predictions.clearPersonalContext();
             neuralWorker.execute(localEngine::clear);
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("incognito",privateMode).apply();
             renderToolbar();updatePredictionRowVisibility();refreshSuggestions();
@@ -712,7 +719,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     }
     private void showMode(String requested) {
         if("gif".equals(requested)) {
-            if(gifField==null)finishTypedDraft();
+            if(gifField==null){
+                localModelEpoch++;promptSession.clear();
+                finishTypedDraft();
+            }
             recentEvent=null;
             if(gifField==null) {
                 layoutBeforeGif=mode.equals("numbers") || mode.equals("symbols")?mode:"letters";
@@ -754,6 +764,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     }
 
     private void closeGifField() {
+        if(gifField!=null){localModelEpoch++;promptSession.clear();}
         searchRevision++;
         gifField=null;
         if(gifConnection!=null)gifConnection.closeConnection();
@@ -895,6 +906,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         // A local EditText belongs to the UI thread. Workers consume an immutable
         // snapshot, just as they do after reading a remote app editor.
         final EditorSnapshot local=gifField==null?null:captureEditor(ic);
+        final long snapshotEpoch=localModelEpoch;
         fastPredictWorker.execute(() -> {
             if(revision!=predictionRevision)return;
             long started=android.os.SystemClock.elapsedRealtimeNanos();
@@ -979,16 +991,17 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             // independent LLM row. Preserve punctuation-run behavior.
             if(!neuralEnabled()||symbolPrefix)return;
             final java.io.File localModelFile=localModelStore==null?null:localModelStore.file();
-            final long epoch=localModelEpoch;
-            if(localModelFile==null)return;
-            List<GemmaPrompt.Evidence> history=predictions.gemmaEvidence(
+            final long epoch=snapshotEpoch;
+            if(localModelFile==null||epoch!=localModelEpoch)return;
+            final PredictionModel promptModel=predictions;
+            List<GemmaPrompt.Evidence> history=promptModel.gemmaEvidence(
                 context.prefix,context.previous,context.beforePrevious,language);
             List<String> spellings=new ArrayList<>();
             if(!context.prefix.isEmpty())
-                spellings.addAll(predictions.gemmaSpellingCandidates(context.prefix,
+                spellings.addAll(promptModel.gemmaSpellingCandidates(context.prefix,
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
-            final GemmaPrompt.Request localModelRequest=GemmaPrompt.personalizedRequest(predictions,before,context,history,spellings);
+            final GemmaPrompt.Request freshRequest=GemmaPrompt.personalizedRequest(promptModel,before,context,history,spellings);
             final long preparedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(revision!=predictionRevision)return;
@@ -997,13 +1010,16 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                     neuralWorker.execute(() -> {
                         if(revision!=predictionRevision||!neuralEnabled()||epoch!=localModelEpoch)return;
                         long start=android.os.SystemClock.elapsedRealtimeNanos();
+                        final GemmaPrompt.Request localModelRequest=promptSession.stabilize(
+                            promptModel,epoch,freshRequest,GemmaPrompt.PERSONAL_CONTEXT_WINDOW,
+                            ()->revision==predictionRevision&&epoch==localModelEpoch);
                         // Ask for six scored alternatives to allow exclusion of
                         // the three words already displayed in the upper row.
                         List<GemmaPrompt.ScoredWord> generated=localEngine.predict(localModelFile,localModelRequest,
                             6,epoch,statistical,()->revision==predictionRevision&&epoch==localModelEpoch);
                         if(revision!=predictionRevision||epoch!=localModelEpoch)return;
                         List<String> lower=GemmaPrompt.rankGenerated(statistical,generated,
-                            localModelRequest,SuggestionSlots.ROW_COUNT);
+                            localModelRequest,SuggestionSlots.ROW_COUNT,GemmaPrompt.REPETITION_STRENGTH);
                         final long inferenceEnd=android.os.SystemClock.elapsedRealtimeNanos();
                         final long[] metrics=localEngine.metrics();
                         android.util.Log.i("KeyboardLocalModel","Prediction candidates="+generated.size()+

@@ -1,6 +1,46 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.41.0 — personal phrase retrieval and verified learning (December 7, 2026)
+## Current version 0.42.0 — continuous context reuse and repetition scoring (December 7, 2026)
+
+The owner's 0.41.0 handset reported 658.5 ms median displayed-prediction
+latency, with context processing accounting for 50% of average time.
+Only one of twenty samples reused any context tokens. The learning report
+confirmed 1324 saved distinct words, 1964 manually typed uses, and 3377
+selected uses. Existing model, ARM64 acceleration and learning schema
+remain unchanged.
+
+The selected policy stabilizes the personal-history header across up to
+six appended words. Current actual text, fragment, personal evidence and
+candidate lists are still refreshed. New sentences, edits, a different
+editor/model, or first available relevant phrases refresh the header.
+The ephemeral session is cleared on editor/privacy/reset transitions.
+A soft repetition penalty reranks model-scored untyped next-word proposals.
+Explicit prefix completion is exempt, ordinary function-word recurrence
+is protected, and recorded contextual evidence reduces the penalty.
+
+On Nitro, 174 continued steps across 26 fixed streams improved token reuse
+from 24.2% to 64.7%, and median inference from 137.5 to 107.4 ms.
+All 300 existing regression cases retained 236 combined hits; the chosen
+penalty also retained all 15/26 final-stream hits and 9/20 personalized
+next-word hits. In an additional sweep of eight 20-word selection sequences
+per variant, the chosen strength 1.0 reduced repeated content occurrences
+from eight to six, with zero adjacent repeats and zero repeated triples.
+Reuse rose from 49.8% to 80.5%; median inference was 99.0 vs 81.9 ms.
+A stronger 1.4 penalty reduced content repetition to five but was not used,
+because the 1.0 setting had the broader fixed-target regression evidence.
+These synthetic rollouts do not establish perfect prose; awkward wording
+remains. Handset speed and real personalization quality are unverified.
+
+All 236 JVM tests passed after correcting one test fixture that accidentally
+repeated a trigram when testing ordinary function-word recurrence. Android
+API 34 x86_64 instrumentation verified three consecutive complete-word
+appends reusing 18/19, 19/20, and 20/21 context tokens, editor isolation,
+durable typed/selected learning, native personal phrase retrieval, model
+checksum/reuse, and the diagnostic clipboard. Physical handset and its
+learning records were not modified. Evidence:
+ /data/var/keyboard-gemma-270m-test/continuous-personalization-20261207.
+
+## Version 0.41.0 — personal phrase retrieval and verified learning (December 7, 2026)
 
 The owner's ARM64 DotProd handset reported a median of 259 ms across 20
 displayed predictions in version 0.40.0. No queue delay exceeded 17 ms in
