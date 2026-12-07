@@ -88,7 +88,15 @@ final class GemmaEngine implements AutoCloseable {
             for(String word:request.candidates)if(!already.contains(TextContext.normalize(word)))scoring.add(word);
             byte[][] choices=new byte[scoring.size()][];
             for(int i=0;i<choices.length;i++)choices[i]=utf8(scoring.get(i));
-            byte[][] raw=current==null?
+            byte[][] raw;
+            if(request.allowSymbols){
+                List<String> marks=new ArrayList<>();
+                for(String mark:request.symbolCandidates)if(!already.contains(TextContext.normalize(mark)))marks.add(mark);
+                byte[][] encodedMarks=new byte[marks.size()][];
+                for(int i=0;i<encodedMarks.length;i++)encodedMarks[i]=utf8(marks.get(i));
+                raw=nativePredictTokens(handle,utf8(request.prompt),utf8(request.fragment),choices,
+                    utf8(request.symbolPrefix),encodedMarks,count,current==null?()->true:current);
+            }else raw=current==null?
                 nativePredict(handle,utf8(request.prompt),utf8(request.fragment),choices,count):
                 nativePredictCancelable(handle,utf8(request.prompt),utf8(request.fragment),choices,count,current);
             lastMetrics=nativeMetrics(handle);
@@ -98,7 +106,7 @@ final class GemmaEngine implements AutoCloseable {
                 String s=new String(b,StandardCharsets.UTF_8);int split=s.lastIndexOf('\t');
                 if(split<=0)continue;
                 String word=s.substring(0,split);double score=Double.parseDouble(s.substring(split+1));
-                if(PersonalNextWords.valid(word)&&Double.isFinite(score))
+                if((PersonalNextWords.valid(word)||(request.allowSymbols&&TokenHistory.isSymbol(word)))&&Double.isFinite(score))
                     result.add(new GemmaPrompt.ScoredWord(word,score));
             }
             return result;
@@ -106,6 +114,7 @@ final class GemmaEngine implements AutoCloseable {
     }
     void clear(){if(handle!=0)nativeClear(handle);editorEpoch=-1;}
     @Override public void close(){if(handle!=0){nativeClose(handle);handle=0;}editorEpoch=-1;failed=false;runtimeStatus="Noch nicht gestartet";}
+    private static native byte[][] nativePredictTokens(long handle,byte[] prompt,byte[] fragment,byte[][] candidates,byte[] symbolPrefix,byte[][] marks,int limit,java.util.function.BooleanSupplier current);
     private static native byte[][] nativePredictCancelable(long handle,byte[] prompt,byte[] fragment,byte[][] candidates,int limit,java.util.function.BooleanSupplier current);
     private static native void nativeConfigurePrefill(long handle,int chunk);
     private static native void nativeConfigure(long handle,int mode);

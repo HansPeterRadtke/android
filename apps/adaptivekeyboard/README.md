@@ -1,6 +1,65 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.42.0 — continuous context reuse and repetition scoring (December 7, 2026)
+## Current version 0.43.0 — literal punctuation and natural personal context (December 7, 2026)
+
+The owner's 0.42.0 handset report showed 253 ms median displayed-prediction
+latency, with context reuse in 19/20 samples. The generated examples still
+contained generic prose about word frequencies. Saved observations included
+1969 manually typed uses and 3529 selected uses, according to the existing
+inclusive-use and selected-subset counters.
+
+The natural-context policy removes the explanatory frequency preamble from
+neural conditioning, retaining genuinely observed related phrases as compact
+examples and the actual completed message as continuation text. Live personal
+word statistics, prefix constraints, candidate scoring, statistical ranking,
+the six-word refresh policy and repetition scoring remain. A small preference
+for independently typed content vocabulary helps order recalled phrases.
+Older pair/triple records do not distinguish the source of each transition;
+the preference is based on per-word counters, not a reconstruction of who
+authored the whole phrase. All confirmed selections remain stored and usable.
+
+The four-way prompt-format comparison (before adding mixed-token decoding
+and the source preference) improved combined target hits from 35/46 to
+40/46 on synthetic personalized cases, and 168/227 to 169/227 on frozen
+original cases, with no lost combined target hits. The selected format had
+the best personalized median among the equally accurate variants
+(182.9 vs 213.6 ms on the host). Free-running rollouts still produced
+awkward wording; they did not reproduce frequency-label echo, so its
+cause is not proven. The integrated version is not asserted to reproduce
+the owner's exact personal style.
+
+The native LLM now evaluates up to three punctuation/symbol paths in
+addition to the existing word decoder budget, when the active word is
+complete. These are scored model token paths, including exact learned
+multi-token runs, not unscored fallback predictions. Newly generated
+compound symbols are limited to natural punctuation runs, while stored
+literal runs can be retrieved. During an active punctuation run, the
+lower row can predict following words and longer compatible marks.
+The statistical row retrieves punctuation separately from word counts;
+a typed punctuation prefix can retrieve previously confirmed matching
+runs across predecessors. Identical current runs are omitted as no-ops.
+Literal punctuation bypasses word casing and is inserted using the
+existing symbol/spacing logic.
+
+The delimiter-learning path now snapshots whether the current word
+was already confirmed before Space or Enter clears its virtual boundary.
+This prevents that particular duplicate typed-word count. Historical
+counts are not rewritten because previous duplicates cannot be identified
+reliably. Diagnostics include saved distinct symbol runs, symbol
+transitions and confirmed symbol uses, without exporting their content.
+No database migration, model replacement or model download is needed.
+
+All 240 JVM tests passed. Android API 34 x86_64 instrumentation upgraded
+in place and verified the model checksum, nine exact neural symbol paths
+(including mixed runs), punctuation visible in four of nine tested
+contexts, durable word and symbol observations in a separate SQLite
+fixture, prefix retrieval after reopen, and diagnostic clipboard export.
+The actual phone's performance, style and delimiter selection flow have
+not yet been verified for 0.43.0. Additional symbol paths can add inference
+work; a handset latency improvement is not asserted. Evidence:
+ /data/var/keyboard-gemma-270m-test/style-punctuation-20261207.
+
+## Version 0.42.0 — continuous context reuse and repetition scoring (December 7, 2026)
 
 The owner's 0.41.0 handset reported 658.5 ms median displayed-prediction
 latency, with context processing accounting for 50% of average time.

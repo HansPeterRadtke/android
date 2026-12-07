@@ -151,9 +151,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.42.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.43.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||
                     !actual.contains("Saved unique words:")||!actual.contains("Selected suggestion uses:")||
+                    !actual.contains("Saved distinct symbol runs:")||!actual.contains("Confirmed symbol uses:")||
                     !actual.endsWith(PredictionTimings.debugReport())||
                     !actual.contains("2,500,0,0,0,0,0,0,0,0,0,500,0,0,0,0"))
                     throw new AssertionError("Clipboard did not receive complete latest report");
@@ -303,6 +304,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 db.persist(live.learnTyped("uses","archive",""),"uses",1);
                 db.persist(live.learnSelection("Sn","SnapRAID","uses","archive"),"SnapRAID",1);
             }
+            TokenHistory symbols=new TokenHistory();
+            db.persistToken(symbols.learn("archive","?!???"));
+            db.persistToken(symbols.learn("archive","?!???"));
+            db.persistToken(symbols.learn("uses","!"));
             // The async disk queue must finish before the database is closed.
             java.util.concurrent.CountDownLatch written=new java.util.concurrent.CountDownLatch(1);
             db.readLearningStats(stats->written.countDown());await(written);
@@ -324,6 +329,13 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             LearningDatabase.LearningStats stats=value.get();
             if(stats==null||stats.words!=3||stats.confirmed!=6||stats.manual!=4||stats.selected!=2||stats.pairs!=3||stats.triples!=1)
                 throw new AssertionError("Incorrect durable learning counters");
+            if(stats.symbolPairs!=2||stats.symbolUses!=3||stats.uniqueSymbols!=2)
+                throw new AssertionError("Incorrect durable punctuation counters");
+            TokenHistory restoredSymbols=new TokenHistory();
+            java.util.concurrent.CountDownLatch marksLoaded=new java.util.concurrent.CountDownLatch(1);
+            db.restoreTokensAsync(restoredSymbols,marksLoaded::countDown);await(marksLoaded);
+            if(!restoredSymbols.predictSymbols("new","?",3).contains("?!???"))
+                throw new AssertionError("Restored mixed punctuation run unavailable after prefix");
             report.append(stats.report()).append('\n');
             // A selected-only older record must also enter the learned index.
             db.getWritableDatabase().execSQL("INSERT INTO words(token,surface,typed,selected,last_used_ms) VALUES (?,?,?,?,?)",
@@ -410,6 +422,39 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
         }
         report.append("PASS: model context reused across three complete word appends; refreshed personal evidence and editor isolation retained.\n");
     }
+    private void punctuationCheck(File model,StringBuilder report)throws Exception{
+        String[][] cases={
+            {"What do you think","", "?", "?"},
+            {"That works perfectly","", "!", "!"},
+            {"I need two things","",":",":"},
+            {"Yes","",",",","},
+            {"What happened?","?","?!???","?!???"},
+            {"Are you sure?!","?!","?!???","?!???"},
+            {"Was ist passiert?","?","?!???","?!???"},
+            {"Danke","", "!!!","!!!"},
+            {"The price is 100","", "€","€"}
+        };
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Model not ready");
+            int visible=0;
+            for(String[] c:cases){
+                e.clear();
+                GemmaPrompt.Request req=GemmaPrompt.request(c[0],"",Collections.emptyList(),Collections.emptyList())
+                    .withSymbols(c[1],Collections.singletonList(c[2]));
+                List<GemmaPrompt.ScoredWord> raw=e.predict(model,req,6,1,Collections.emptyList(),()->true);
+                List<String> lower=GemmaPrompt.rankGenerated(Collections.emptyList(),raw,req,3,1.0);
+                if(raw.stream().noneMatch(v->v.word.equals(c[3])&&Double.isFinite(v.logProbability)))
+                    throw new AssertionError("Exact symbol path was not model-scored");
+                if(raw.stream().anyMatch(v->TokenHistory.isSymbol(v.word)&&
+                    (!v.word.startsWith(c[1])||v.word.equals(c[1]))))
+                    throw new AssertionError("Punctuation prefix corrupted");
+                if(lower.stream().anyMatch(TokenHistory::isSymbol))visible++;
+                report.append(c[0]).append(": ").append(lower).append('\n');
+            }
+            if(visible<2)throw new AssertionError("Model punctuation never reaches the lower row");
+            report.append("PASS: nine real model-scored symbol contexts; nine exact symbol paths, including mixed punctuation runs; ").append(visible).append(" contexts display punctuation.\n");
+        }
+    }
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
@@ -440,6 +485,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
             report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            if(args!=null&&"true".equals(args.getString("punctuation_only"))){
+                punctuationCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("continuous_context_only"))){
                 continuousContextCheck(model,report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;

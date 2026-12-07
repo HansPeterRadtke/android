@@ -573,19 +573,24 @@ public final class PredictionModel {
     private void addPersonalPhrase(Map<String,PersonalPhrase> out,List<String> context,int at,int count,String...parts){
         if(count<2)return;
         List<String> forms=new ArrayList<>();
-        double specificity=0;boolean newContent=false;
+        double specificity=0,manualPreference=0;int contentWords=0;boolean newContent=false;
         for(int i=0;i<parts.length;i++){
             String k=parts[i];Word w=words.get(k);String surface=w==null?k:w.surface;
             if(!PersonalNextWords.valid(surface)||surface.length()>32)return;
             forms.add(surface);
             if(i>0&&k.length()>=4&&w!=null&&w.baseRank>=180&&!context.contains(k)){
                 specificity+=1.2;newContent=true;
+                contentWords++;
+                // This is a per-word source preference, not a claim that
+                // the entire older phrase was manually authored.
+                manualPreference+=Math.max(0,w.typed-w.selected)/(double)Math.max(1,w.typed);
             }
         }
         // Avoid echoing existing words or giving common function words as a
         // new topic. At least one novel content word must be observed.
         if(!newContent)return;
         double score=Math.log1p(count)+specificity+(parts.length==3?.6:0)
+            +0.8*manualPreference/Math.max(1,contentWords)
             -0.035*(context.size()-1-at);
         PersonalPhrase phrase=new PersonalPhrase(forms,count,score);
         if(phrase.text.length()>75)return;

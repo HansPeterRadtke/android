@@ -941,12 +941,18 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 for(String item:tokens)if(TokenHistory.isSymbol(item))symbols.add(item);
                 tokens=symbols;
             }
+            // Retrieve observed marks independently of the most frequent
+            // word transitions, so they cannot vanish behind six words.
+            final List<String> learnedMarks=tokenHistory.predictSymbols(tokenPrev,tokenPrefix,6);
             if(symbolPrefix) {
-                // A punctuation token is also a complete predecessor. Offer
-                // its observed next words immediately, without requiring a
-                // space, alongside longer punctuation-run completions.
-                tokens=SuggestionMixer.merge(tokens,
-                    tokenHistory.predict(tokenPrefix,"",6),6,"");
+                // Exact existing run is a no-op, not a selectable suggestion.
+                // Keep longer learned runs and words following the mark.
+                List<String> following=new ArrayList<>();
+                for(String item:tokenHistory.predict(tokenPrefix,"",6))
+                    if(!TokenHistory.isSymbol(item))following.add(item);
+                tokens=SuggestionMixer.merge(learnedMarks,following,6,"");
+            }else if(context.prefix.isEmpty()){
+                tokens=SuggestionMixer.merge(learnedMarks,tokens,6,"");
             }
             final String filterPrefix=symbolPrefix?"":tokenPrefix;
             final List<String> tokenChoices=tokens;
@@ -989,7 +995,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             if(snapshot.selection || insideWord || revision!=predictionRevision)return;
             // Even six confirmed statistical choices cannot suppress the
             // independent LLM row. Preserve punctuation-run behavior.
-            if(!neuralEnabled()||symbolPrefix)return;
+            if(!neuralEnabled())return;
             final java.io.File localModelFile=localModelStore==null?null:localModelStore.file();
             final long epoch=snapshotEpoch;
             if(localModelFile==null||epoch!=localModelEpoch)return;
@@ -1001,7 +1007,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 spellings.addAll(promptModel.gemmaSpellingCandidates(context.prefix,
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
-            final GemmaPrompt.Request freshRequest=GemmaPrompt.personalizedRequest(promptModel,before,context,history,spellings);
+            final GemmaPrompt.Request freshRequest=GemmaPrompt.naturalPersonalRequest(promptModel,before,context,history,spellings);
             final long preparedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(revision!=predictionRevision)return;
@@ -1012,7 +1018,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                         long start=android.os.SystemClock.elapsedRealtimeNanos();
                         final GemmaPrompt.Request localModelRequest=promptSession.stabilize(
                             promptModel,epoch,freshRequest,GemmaPrompt.PERSONAL_CONTEXT_WINDOW,
-                            ()->revision==predictionRevision&&epoch==localModelEpoch);
+                            ()->revision==predictionRevision&&epoch==localModelEpoch)
+                            .withSymbols(symbolPrefix?tokenPrefix:"",learnedMarks);
                         // Ask for six scored alternatives to allow exclusion of
                         // the three words already displayed in the upper row.
                         List<GemmaPrompt.ScoredWord> generated=localEngine.predict(localModelFile,localModelRequest,
@@ -1078,7 +1085,13 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             if(rankedPosition>=ranked.size()||ranked.get(rankedPosition).isEmpty()) {
                 visibleWords[position]="";continue;
             }
-            String candidate=CommonLexiconCase.canonical(ranked.get(rankedPosition),language);
+            String rawCandidate=ranked.get(rankedPosition);
+            if(TokenHistory.isSymbol(rawCandidate)){
+                // Symbols are literal Unicode sequences, never case-matched
+                // against a word prefix or transformed by Shift.
+                visibleWords[position]=rawCandidate;continue;
+            }
+            String candidate=CommonLexiconCase.canonical(rawCandidate,language);
             // Personal frequency decides WHICH word, not HOW the word is
             // capitalized in the current sentence. The user's manually typed
             // prefix still wins; otherwise use language and sentence context.
@@ -1551,6 +1564,9 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         InputConnection ic=typingConnection();if(ic==null)return;
         CharSequence before=ic.getTextBeforeCursor(500,0);
         String left=before==null?"":before.toString();
+        // Snapshot this before Space/Enter clear the pending boundary.
+        // Otherwise an already accepted word is counted again as typed.
+        final boolean alreadyConfirmed=selectionSpacing.matches(left);
         // Digits use the same deferred boundary as literal letters. Unlike
         // punctuation, a number typed after a chosen word starts a new token.
         boolean numberKey=symbol.codePointCount(0,symbol.length())==1 &&
@@ -1577,7 +1593,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             if((before==null || before.length()==0) && authored!=null)c=authored;
             CharSequence selected=ic.getSelectedText(0);
             if(!c.prefix.isEmpty() && isAtWordEnd(ic) && (selected==null || selected.length()==0) &&
-                !selectionSpacing.matches(left) && !TypedWordDraft.same(savedDraftContext,c)) {
+                !alreadyConfirmed && !TypedWordDraft.same(savedDraftContext,c)) {
                 recentEvent=saveTyped(c);recentSurface=c.prefix;recentAt=System.currentTimeMillis();
                 if(recentEvent!=null && before!=null)rememberToken(personalPreviousToken(before.toString()),c.prefix);
             }

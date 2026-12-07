@@ -27,8 +27,27 @@ final class GemmaPrompt {
     static final class Request {
         final String prompt,completed,fragment;
         final List<Evidence> evidence;final List<String> candidates;
+        final boolean allowSymbols;
+        final String symbolPrefix;
+        final List<String> symbolCandidates;
         Request(String p,String c,String f,List<Evidence> e,List<String> words){
+            this(p,c,f,e,words,false,"",Collections.emptyList());
+        }
+        Request(String p,String c,String f,List<Evidence> e,List<String> words,
+                boolean allowSymbols,String symbolPrefix,List<String> marks){
             prompt=p;completed=c;fragment=f;evidence=e;candidates=words;
+            this.allowSymbols=allowSymbols;this.symbolPrefix=symbolPrefix;this.symbolCandidates=marks;
+        }
+        Request withSymbols(String prefix,List<String> marks){
+            if(!fragment.isEmpty()||completed.isEmpty())return this;
+            String symbol=TokenHistory.isSymbol(prefix)?prefix:"";
+            List<String> safe=new ArrayList<>();
+            for(String mark:marks){
+                if(safe.size()>=6)break;
+                if(TokenHistory.isSymbol(mark)&&mark.startsWith(symbol)&&!mark.equals(symbol)&&!safe.contains(mark))
+                    safe.add(mark);
+            }
+            return new Request(prompt,completed,fragment,evidence,candidates,true,symbol,Collections.unmodifiableList(safe));
         }
     }
     private static String norm(String s){return TextContext.normalize(Normalizer.normalize(s,Normalizer.Form.NFC));}
@@ -150,6 +169,28 @@ final class GemmaPrompt {
             (actual.prompt.equals(actual.completed)?"Text: ":"")+actual.prompt;
         return new Request(prompt,actual.completed,actual.fragment,actual.evidence,actual.candidates);
     }
+    /** Present recalled phrases as short natural examples, not as prose
+     * about frequencies. Candidate scoring still receives the live
+     * personal evidence, including both manually typed and selected uses. */
+    static Request naturalPersonalRequest(PredictionModel model,String before,TextContext tc,
+                                          List<Evidence> evidence,List<String> candidates){
+        Request actual=personalizedRequest(model,before,tc,evidence,candidates);
+        if(actual.completed.isEmpty()||!actual.prompt.endsWith(actual.completed))return actual;
+        String header=actual.prompt.substring(0,actual.prompt.length()-actual.completed.length());
+        boolean frequencies=header.contains("Previously used words and frequencies: ");
+        String phrases="";
+        String prefix="Previously used phrases: ";
+        if(header.startsWith(prefix)){
+            String tail=header.substring(prefix.length());
+            int end=tail.indexOf(". ");
+            if(end>=0)phrases=tail.substring(0,end);
+        }
+        if(!frequencies&&phrases.isEmpty())return actual;
+        String language=LanguageContext.detect(actual.completed+" ",model);
+        String frame="de".equals(language)?"Nachricht: ":"Message: ";
+        String prompt=(phrases.isEmpty()?"":phrases.replace("; ",".\n")+".\n\n")+frame+actual.completed;
+        return new Request(prompt,actual.completed,actual.fragment,actual.evidence,actual.candidates);
+    }
     /** Ephemeral per-editor conditioning. Keep the history header stable
      * while actual text grows, without freezing the current word candidates.
      * Refresh on a sentence boundary, an edit, a changed model/editor, the
@@ -178,7 +219,7 @@ final class GemmaPrompt {
             String h=fresh.prompt.endsWith(completed)?
                 fresh.prompt.substring(0,fresh.prompt.length()-completed.length()):null;
             int words=wordCount(completed);
-            boolean hasTopic=h!=null&&h.startsWith("Previously used phrases: ");
+            boolean hasTopic=h!=null&&(h.startsWith("Previously used phrases: ")||h.contains("\n\n"));
             boolean extendsText=completed.equals(previous)||
                 (!previous.isEmpty()&&completed.startsWith(previous+" "));
             boolean newSentence=GrammarTokens.lastSentenceStart(completed)!=GrammarTokens.lastSentenceStart(previous);
@@ -297,10 +338,18 @@ final class GemmaPrompt {
         String repeated=request.fragment.isEmpty()&&norm(completed.previous).equals(norm(completed.beforePrevious))?
             norm(completed.previous):"";
         for(ScoredWord w:generated){
-            if(!PersonalNextWords.valid(w.word)||!Double.isFinite(w.logProbability)||
-                !compatible(w.word,request.fragment))continue;
+            boolean symbol=request.allowSymbols&&request.fragment.isEmpty()&&TokenHistory.isSymbol(w.word)&&
+                w.word.startsWith(request.symbolPrefix)&&!w.word.equals(request.symbolPrefix);
+            if(!Double.isFinite(w.logProbability)||(!symbol&&
+                (!PersonalNextWords.valid(w.word)||!compatible(w.word,request.fragment))))continue;
             String key=norm(w.word);
             if(excluded.contains(key))continue;
+            if(symbol){
+                if(!scores.containsKey(key)||scores.get(key)<w.logProbability){
+                    scores.put(key,w.logProbability);forms.put(key,w.word);
+                }
+                continue;
+            }
             if(!repeated.isEmpty()&&repeated.equals(key)&&
                 request.evidence.stream().noneMatch(e->e.triple>0&&norm(e.word).equals(key)))continue;
             // Fuzzy alternatives require a real dictionary/history candidate.

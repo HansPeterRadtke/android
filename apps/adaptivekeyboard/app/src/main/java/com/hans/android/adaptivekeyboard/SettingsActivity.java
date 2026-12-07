@@ -84,7 +84,8 @@ public final class SettingsActivity extends Activity {
             boolean paused=getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
             String summary=stats==null?"Lernstatistik nicht verfügbar":
                 "Gespeicherte Wörter: "+stats.words+"\nGetippte Wörter: "+stats.manual+
-                " · Ausgewählte Vorschläge: "+stats.selected;
+                " · Ausgewählte Vorschläge: "+stats.selected+
+                "\nGelernte Zeichenfolgen: "+stats.uniqueSymbols+" · Verwendungen: "+stats.symbolUses;
             learnedCount.setText(summary+(paused?" · Privatmodus an":"")+" · Aktualisieren");
         }));
     }
