@@ -151,8 +151,9 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.40.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.41.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||
+                    !actual.contains("Saved unique words:")||!actual.contains("Selected suggestion uses:")||
                     !actual.endsWith(PredictionTimings.debugReport())||
                     !actual.contains("2,500,0,0,0,0,0,0,0,0,0,500,0,0,0,0"))
                     throw new AssertionError("Clipboard did not receive complete latest report");
@@ -288,9 +289,97 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             report.append("PASS: bounded prefill cancellation and exact partial-context reuse.\n");
         }
     }
+    private static void await(java.util.concurrent.CountDownLatch latch)throws Exception{
+        if(!latch.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("Database operation timed out");
+    }
+    private void learningCheck(StringBuilder report)throws Exception{
+        android.content.Context context=getTargetContext();
+        String name="learning-verification-"+java.util.UUID.randomUUID()+".db";
+        LearningDatabase db=new LearningDatabase(context,name);
+        try{
+            PredictionModel live=new PredictionModel();
+            for(int i=0;i<2;i++){
+                db.persist(live.learnTyped("archive","",""),"archive",1);
+                db.persist(live.learnTyped("uses","archive",""),"uses",1);
+                db.persist(live.learnSelection("Sn","SnapRAID","uses","archive"),"SnapRAID",1);
+            }
+            // The async disk queue must finish before the database is closed.
+            java.util.concurrent.CountDownLatch written=new java.util.concurrent.CountDownLatch(1);
+            db.readLearningStats(stats->written.countDown());await(written);
+            db.close();
+            if(!db.awaitClosed(10000))throw new AssertionError("Fixture database did not close");
+            db=new LearningDatabase(context,name);
+            PredictionModel restored=new PredictionModel();
+            java.util.concurrent.CountDownLatch loaded=new java.util.concurrent.CountDownLatch(1);
+            db.restoreAsync(restored,loaded::countDown);await(loaded);
+            List<GemmaPrompt.Evidence> e=restored.gemmaEvidence("Sn","uses","archive","en");
+            if(e.stream().noneMatch(x->x.word.equals("SnapRAID")&&x.typed==2&&x.selected==2&&x.pair==2&&x.triple==2))
+                throw new AssertionError("Selected-word counters or contextual transitions were not restored");
+            if(restored.personalPhrases("The archive failed overnight. Please check the").stream()
+                    .noneMatch(x->x.text.equals("archive uses SnapRAID")&&x.count==2))
+                throw new AssertionError("Restored phrase did not reach LLM context");
+            java.util.concurrent.atomic.AtomicReference<LearningDatabase.LearningStats> value=new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.CountDownLatch counted=new java.util.concurrent.CountDownLatch(1);
+            db.readLearningStats(stats->{value.set(stats);counted.countDown();});await(counted);
+            LearningDatabase.LearningStats stats=value.get();
+            if(stats==null||stats.words!=3||stats.confirmed!=6||stats.manual!=4||stats.selected!=2||stats.pairs!=3||stats.triples!=1)
+                throw new AssertionError("Incorrect durable learning counters");
+            report.append(stats.report()).append('\n');
+            // A selected-only older record must also enter the learned index.
+            db.getWritableDatabase().execSQL("INSERT INTO words(token,surface,typed,selected,last_used_ms) VALUES (?,?,?,?,?)",
+                new Object[]{"skyvault","SkyVault",0,3,0});
+            PredictionModel legacy=new PredictionModel();
+            java.util.concurrent.CountDownLatch legacyLoaded=new java.util.concurrent.CountDownLatch(1);
+            db.restoreAsync(legacy,legacyLoaded::countDown);await(legacyLoaded);
+            if(legacy.gemmaEvidence("SkyV","the","open","en").stream().noneMatch(x->x.word.equals("SkyVault")&&x.selected==3))
+                throw new AssertionError("Selected-only legacy record excluded");
+            report.append("PASS: typed and selected uses, pairs and triples survive database close/reopen; restored phrases condition the model; selected-only records are indexed.\n");
+        }finally{
+            db.close();
+            if(!db.awaitClosed(10000))throw new AssertionError("Fixture close timed out");
+            context.deleteDatabase(name);
+        }
+    }
+    private void personalizedContextCheck(File model,StringBuilder report)throws Exception{
+        PredictionModel p=new PredictionModel();
+        for(int i=0;i<3;i++){
+            p.learnTyped("telescope","","");
+            p.learnTyped("observes","telescope","");
+            p.learnSelection("Ju","Jupiter","observes","telescope");
+            p.learnTyped("telescope","","");
+            p.learnTyped("needs","telescope","");
+            p.learnTyped("calibration","needs","telescope");
+        }
+        String base="The telescope is ready tonight. We might observe ";
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Model not ready");
+            String previousPrompt=null;
+            for(String fragment:Arrays.asList("","J","Ju","Jup")){
+                String before=base+fragment;
+                TextContext tc=TextContext.fromBeforeCursor(before);
+                List<GemmaPrompt.Evidence> evidence=p.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,"en");
+                GemmaPrompt.Request req=GemmaPrompt.personalizedRequest(p,before,tc,evidence,Collections.emptyList());
+                if(!req.prompt.contains("telescope observes Jupiter"))throw new AssertionError("Actual selected word phrase missing");
+                if(previousPrompt!=null&&!req.prompt.equals(previousPrompt))throw new AssertionError("Personalization broke stable context");
+                List<String> lower=GemmaPrompt.rankGenerated(Collections.emptyList(),
+                    e.predict(model,req,6,9,Collections.emptyList(),()->true),req,3);
+                long[] m=e.metrics();
+                if(lower.isEmpty())throw new AssertionError("No native personalized prediction");
+                if(previousPrompt!=null&&m[5]!=m[6])throw new AssertionError("Personalized prompt cache missed");
+                report.append("Fragment ").append(fragment).append(": ").append(lower)
+                    .append(", reused ").append(m[6]).append('/').append(m[5]).append(" context tokens\n");
+                previousPrompt=req.prompt;
+            }
+        }
+        report.append("PASS: actual observed personal phrase reaches native inference and complete context remains reusable.\n");
+    }
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
+            if(args!=null&&"true".equals(args.getString("learning_only"))){
+                learningCheck(report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("debug_copy_only"))){
                 debugCopyCheck(report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
@@ -314,6 +403,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
             report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            if(args!=null&&"true".equals(args.getString("personalization_only"))){
+                personalizedContextCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("prefill_only"))){
                 prefillCheck(model,report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;

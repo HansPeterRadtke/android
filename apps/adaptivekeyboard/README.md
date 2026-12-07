@@ -1,6 +1,51 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.40.0 — interruptible context calculation and ARM acceleration (December 7, 2026)
+## Current version 0.41.0 — personal phrase retrieval and verified learning (December 7, 2026)
+
+The owner's ARM64 DotProd handset reported a median of 259 ms across 20
+displayed predictions in version 0.40.0. No queue delay exceeded 17 ms in
+that sample. The current model and ARM acceleration are retained.
+
+The existing learning database already counts manually confirmed words and
+accepted suggestions from both rows, including their pair/triple transitions.
+The historical typed counter is the inclusive confirmed-use count, with
+selected as a subset. This release additionally indexes selected-only legacy
+records and shows aggregate unique-word, confirmed-use, manual-use, selected-use,
+pair and triple counts in the local copyable diagnostic report.
+
+The model receives relevant, genuinely observed earlier two/three-word
+phrases retrieved through content words in the completed context. Retrieval
+requires repeated observations, uses at most four phrases and a compact
+bounded preamble, excludes unrelated context, and leaves the active fragment
+and existing candidate rules unchanged. The phrase cache is ephemeral,
+invalidated on learning, undo, restoration and clearing, and cleared on
+editor and privacy transitions. No complete historical messages are stored,
+no text is exported in diagnostics, and no model weights are retrained.
+The existing opening policy, independent statistical row, context caching
+and model identity are unchanged. Existing history is reused without migration.
+
+A 46-case synthetic personalized-history comparison improved either-row
+target hits from 28 to 35 with the phrase policy. The 20 next-word cases
+improved from 2 to 9, with no lost combined hits. The 227 frozen original
+cases retained 168 hits, and the 73 opening cases retained 68 hits. The
+release keeps the previous empty-editor prompt instead of the experimental
+opening-frequency preamble. The phrase-retrieval policy adds context when
+relevant, so cold-context inference can cost more: the experimental host
+median for the personalized suite was 174.2 versus 219.2 ms. Real personal
+typing quality and latency still require verification on the owner's phone.
+
+All 231 JVM tests passed after correcting one new test expectation: a
+repeated pair is valid even when each associated triple occurred only once.
+Android API 34 x86_64 emulator upgraded in place and reused the verified
+model. An isolated SQLite fixture verified 4 manually typed and 2 selected
+uses, plus pairs and triples, after closing and reopening the database.
+Selected-only legacy restoration also passed. Native inference recovered a
+previously selected topical word (Jupiter) and reused all 25 context tokens
+on three successive prefix edits. Debug copy instrumentation passed.
+Physical-phone data was not read or modified. Evidence:
+ /data/var/keyboard-gemma-270m-test/personalization-20261207.
+
+## Version 0.40.0 — interruptible context calculation and ARM acceleration (December 7, 2026)
 
 The owner's 0.39.0 report contained coherent generated text, and 20 timing
 samples with median 767.5 ms. Seven cold-context samples had median 940 ms

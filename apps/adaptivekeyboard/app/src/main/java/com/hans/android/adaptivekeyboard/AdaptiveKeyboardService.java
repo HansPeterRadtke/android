@@ -317,7 +317,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     public static void refreshSettings() {
         if(active!=null) {
             boolean next=active.getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
-            if(next!=active.privateMode){active.localModelEpoch++;active.neuralWorker.execute(active.localEngine::clear);}
+            if(next!=active.privateMode){
+                active.localModelEpoch++;active.predictions.clearPersonalContext();
+                active.neuralWorker.execute(active.localEngine::clear);
+            }
             active.privateMode=next;
             if(active.localModelStore!=null&&active.neuralEnabled())active.localModelStore.ensure();
             if(!active.neuralEnabled())active.neuralWorker.execute(active.localEngine::close);
@@ -496,6 +499,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             editorKind==nextKind && sensitive==nextSensitive;
         if(!sameField) {
             localModelEpoch++;
+            predictions.clearPersonalContext();
             neuralWorker.execute(localEngine::clear);
             selectionSpacing.clear();spacingPendingSymbol="";
             symbolRun.clear();
@@ -555,6 +559,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     }
     @Override public void onFinishInput() {
         localModelEpoch++;
+        predictions.clearPersonalContext();
         if(!neuralWorker.isShutdown())neuralWorker.execute(localEngine::clear);
         symbolRun.clear();
         finishTypedDraft();
@@ -983,7 +988,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 spellings.addAll(predictions.gemmaSpellingCandidates(context.prefix,
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
-            final GemmaPrompt.Request localModelRequest=GemmaPrompt.contextStableRequest(predictions,before,context,history,spellings);
+            final GemmaPrompt.Request localModelRequest=GemmaPrompt.personalizedRequest(predictions,before,context,history,spellings);
             final long preparedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(revision!=predictionRevision)return;

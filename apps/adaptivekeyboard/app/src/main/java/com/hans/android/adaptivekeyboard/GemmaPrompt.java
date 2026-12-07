@@ -129,6 +129,27 @@ final class GemmaPrompt {
         }
         return new Request(prompt,actual.completed,actual.fragment,actual.evidence,actual.candidates);
     }
+    /** Add compact, genuinely observed earlier phrases. Preserve the
+     * independent statistical row, candidate constraints and the already
+     * validated message-opening behavior. No active fragment in this
+     * extra context: successive letters reuse exactly the same prompt. */
+    static Request personalizedRequest(PredictionModel model,String before,TextContext tc,
+                                       List<Evidence> evidence,List<String> candidates){
+        Request actual=contextStableRequest(model,before,tc,evidence,candidates);
+        if(actual.completed.isEmpty())return actual;
+        List<PredictionModel.PersonalPhrase> phrases=model.personalPhrases(actual.completed);
+        if(phrases.isEmpty())return actual;
+        StringBuilder extra=new StringBuilder();
+        for(PredictionModel.PersonalPhrase p:phrases){
+            if(extra.length()+p.text.length()>150)break;
+            if(extra.length()>0)extra.append("; ");
+            extra.append(p.text);
+        }
+        if(extra.length()==0)return actual;
+        String prompt="Previously used phrases: "+extra+". "+
+            (actual.prompt.equals(actual.completed)?"Text: ":"")+actual.prompt;
+        return new Request(prompt,actual.completed,actual.fragment,actual.evidence,actual.candidates);
+    }
     private static String openingLanguage(PredictionModel model,String before,TextContext tc,List<Evidence> stable){
         String language=LanguageContext.detect(before,model);
         if(!tc.previous.isEmpty())return language;

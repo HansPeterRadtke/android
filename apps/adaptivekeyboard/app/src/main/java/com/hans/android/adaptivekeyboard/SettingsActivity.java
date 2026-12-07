@@ -64,21 +64,28 @@ public final class SettingsActivity extends Activity {
             "Model status: "+modelStore.status()+"\n"+
             "Runtime: "+GemmaEngine.runtimeStatus+"\n"+
             "CPU kernel: "+GemmaEngine.runtimeVariant+"\n"+
-            "Context chunk: "+GemmaEngine.PREFILL_CHUNK+" tokens\n\n"+
-            PredictionTimings.debugReport();
-        try{
-            clipboard.setPrimaryClip(ClipData.newPlainText("KontextTastatur Debug",report));
-            if(android.os.Build.VERSION.SDK_INT<33)
-                Toast.makeText(this,"Debug-Bericht kopiert",Toast.LENGTH_SHORT).show();
-        }catch(RuntimeException e){
-            Toast.makeText(this,"Debug-Bericht konnte nicht kopiert werden",Toast.LENGTH_LONG).show();
-        }
+            "Context chunk: "+GemmaEngine.PREFILL_CHUNK+" tokens\n";
+        final String timings=PredictionTimings.debugReport();
+        history.readLearningStats(stats->runOnUiThread(()->{
+            if(isDestroyed())return;
+            try{
+                clipboard.setPrimaryClip(ClipData.newPlainText("KontextTastatur Debug",
+                    report+"\n"+(stats==null?"Learning statistics unavailable":stats.report())+"\n\n"+timings));
+                if(android.os.Build.VERSION.SDK_INT<33)
+                    Toast.makeText(this,"Debug-Bericht kopiert",Toast.LENGTH_SHORT).show();
+            }catch(RuntimeException e){
+                Toast.makeText(this,"Debug-Bericht konnte nicht kopiert werden",Toast.LENGTH_LONG).show();
+            }
+        }));
     }
     private void refreshLearnedCount() {
-        if(history!=null)history.countLearnedWords(count->runOnUiThread(()->{
+        if(history!=null)history.readLearningStats(stats->runOnUiThread(()->{
             if(isDestroyed())return;
             boolean paused=getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
-            learnedCount.setText("Gespeicherte Wörter: "+count+(paused?" · Privatmodus an":"")+" · Aktualisieren");
+            String summary=stats==null?"Lernstatistik nicht verfügbar":
+                "Gespeicherte Wörter: "+stats.words+"\nGetippte Wörter: "+stats.manual+
+                " · Ausgewählte Vorschläge: "+stats.selected;
+            learnedCount.setText(summary+(paused?" · Privatmodus an":"")+" · Aktualisieren");
         }));
     }
     @Override protected void onResume() {
@@ -178,7 +185,7 @@ public final class SettingsActivity extends Activity {
         learnedCount.setOnClickListener(v->refreshLearnedCount());
         layout.addView(learnedCount);
 
-        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert bestätigte Wörter und das zuletzt selbst getippte Wort auch beim Absenden oder Verlassen einer Nachricht. Der vollständige Text wird nicht gespeichert; nur lokale Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
+        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Das LLM erhält zusätzlich passende, früher beobachtete Wortpaare und Dreierfolgen. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
         action("Privatmodus umschalten",() -> {
             boolean newValue=!getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("incognito",newValue).apply();

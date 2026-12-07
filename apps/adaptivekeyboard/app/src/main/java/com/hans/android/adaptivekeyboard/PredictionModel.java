@@ -62,6 +62,23 @@ public final class PredictionModel {
     private final Map<String,List<String>> commonPrefixCache=new HashMap<>();
     private static final int SHORTLIST_SIZE=160;
     private final Map<String,Set<String>> nextByPrevious=new HashMap<>();
+    private String personalPhraseContext=null;
+    private List<PersonalPhrase> personalPhraseCache=Collections.emptyList();
+    synchronized void clearPersonalContext(){invalidatePersonalPhrases();}
+    private void invalidatePersonalPhrases(){
+        personalPhraseContext=null;personalPhraseCache=Collections.emptyList();
+    }
+    static final class PersonalPhrase {
+        final String text;
+        final List<String> words;
+        final int count;
+        final double score;
+        PersonalPhrase(List<String> words,int count,double score){
+            this.words=Collections.unmodifiableList(new ArrayList<>(words));
+            this.text=String.join(" ",words);this.count=count;this.score=score;
+        }
+    }
+
     private final Map<String,Set<String>> nextByTwoPrevious=new HashMap<>();
     private final Map<String,Integer> pairs=new HashMap<>();
     // Explicitly confirmed next words, newest observations last, per context.
@@ -106,7 +123,7 @@ public final class PredictionModel {
             commonPrefixCache.clear();
             w.baseRank=r;
             w.lexicalSurface=value; // canonical noun/name case, not last sentence case
-            if(w.typed==0)w.surface=value;
+            if(w.typed==0&&w.selected==0)w.surface=value;
         }
     }
     public synchronized Event learnTyped(String value,String prev,String prev2) {
@@ -116,6 +133,7 @@ public final class PredictionModel {
         return learn(chosen,prev,prev2,typedPrefix,true);
     }
     private Event learn(String raw,String prev,String prev2,String pref,boolean selected) {
+        invalidatePersonalPhrases();
         cachedLegacyOpenings=null;
         String word=norm(raw),a=norm(prev),b=norm(prev2),prefix=norm(pref);
         if(!PersonalNextWords.valid(raw))return null;
@@ -173,6 +191,7 @@ public final class PredictionModel {
         return new Rejection(word,a,b,prefix);
     }
     public synchronized void undo(Event e) {
+        invalidatePersonalPhrases();
         if(e==null)return;
         cachedLegacyOpenings=null;
         Word w=words.get(e.word);
@@ -181,8 +200,8 @@ public final class PredictionModel {
             w.typed=Math.max(0,w.typed-1);
             if(e.selected)w.selected=Math.max(0,w.selected-1);
             w.lastUsedMs=0;
-            if(w.typed==0)learnedKeys.remove(e.word);
-            if(w.typed==0 && w.baseRank==UNKNOWN_RANK){words.remove(e.word);indexDirty=true;}
+            if(w.typed==0&&w.selected==0)learnedKeys.remove(e.word);
+            if(w.typed==0 && w.selected==0 && w.baseRank==UNKNOWN_RANK){words.remove(e.word);indexDirty=true;}
         }
         if(!e.previous.isEmpty()) {
             PersonalNextWords.undoLast(recentByPrevious.get(e.previous),e.word,e.oldestEvicted);
@@ -206,6 +225,7 @@ public final class PredictionModel {
         restoreWord(surface,typed,selected,0);
     }
     public synchronized void restoreWord(String surface,int typed,int selected,long lastUsedMs) {
+        invalidatePersonalPhrases();
         cachedLegacyOpenings=null;
         if(!PersonalNextWords.valid(surface))return;
         String k=norm(surface);
@@ -214,9 +234,10 @@ public final class PredictionModel {
         commonPrefixCache.clear();
         w.surface=surface;w.typed=Math.max(0,typed);w.selected=Math.max(0,selected);
         w.lastUsedMs=Math.max(0,lastUsedMs);
-        if(w.typed>0)learnedKeys.add(k);else learnedKeys.remove(k);
+        if(w.typed>0||w.selected>0)learnedKeys.add(k);else learnedKeys.remove(k);
     }
     public synchronized void restorePair(String a,String word,int count) {
+        invalidatePersonalPhrases();
         cachedLegacyOpenings=null;
         if(count>0 && PersonalNextWords.valid(word)){pairs.put(key(a,word),count);rememberNext(a,"",word);}
     }
@@ -227,6 +248,7 @@ public final class PredictionModel {
         if(!tokens.isEmpty())recentByPrevious.put(norm(previous),tokens);
     }
     public synchronized void restoreTriple(String b,String a,String word,int count) {
+        invalidatePersonalPhrases();
         if(count<=0 || !PersonalNextWords.valid(word))return;
         Integer old=triples.put(key(b,a,word),count);
         adjust(pairWithContext,key(a,word),count-(old==null?0:old));
@@ -264,6 +286,7 @@ public final class PredictionModel {
 
     /** Reset private learning without dropping the bundled base dictionary. */
     public synchronized void clearLearningData() {
+        invalidatePersonalPhrases();
         cachedLegacyOpenings=null;
         java.util.Iterator<Map.Entry<String,Word>> iter=words.entrySet().iterator();
         while(iter.hasNext()) {
@@ -495,6 +518,82 @@ public final class PredictionModel {
         if(opening)return personalOpeningBackfill(personal,limit);
         return personal;
     }
+    /** True observed two/three-word fragments, never reconstructed full
+     * messages. Retrieve related phrases from earlier content words rather
+     * than just the immediately preceding pair. The cached result depends
+     * only on completed context and is invalidated on learning or restore. */
+    synchronized List<PersonalPhrase> personalPhrases(String completed){
+        if(completed.equals(personalPhraseContext))return personalPhraseCache;
+        personalPhraseContext=completed;
+        List<GrammarTokens.Token> tokens=GrammarTokens.tokenize(completed);
+        List<String> context=new ArrayList<>();
+        for(GrammarTokens.Token t:tokens)if(t.word)context.add(norm(t.text));
+        // Immediate next-word statistics are already supplied separately.
+        Map<String,PersonalPhrase> found=new HashMap<>();
+        Set<String> anchors=new HashSet<>();
+        for(int i=context.size()-3;i>=Math.max(0,context.size()-18)&&anchors.size()<4;i--){
+            String anchor=context.get(i);Word source=words.get(anchor);
+            if(anchor.length()<4||source==null||source.baseRank<180||
+                !PersonalNextWords.valid(anchor)||!anchors.add(anchor))continue;
+            Set<String> successors=nextByPrevious.getOrDefault(anchor,Collections.emptySet());
+            // Only keep the eight most frequently observed relevant edges.
+            List<String> next=topObserved(anchor,"",successors,8);
+            for(String second:next){
+                int pair=get(pairs,key(anchor,second));
+                List<String> tails=topObserved(second,anchor,
+                    nextByTwoPrevious.getOrDefault(key(anchor,second),Collections.emptySet()),2);
+                if(tails.isEmpty())addPersonalPhrase(found,context,i,pair,anchor,second);
+                else for(String tail:tails)addPersonalPhrase(found,context,i,
+                    get(triples,key(anchor,second,tail)),anchor,second,tail);
+            }
+        }
+        List<PersonalPhrase> result=new ArrayList<>(found.values());
+        result.sort((a,b)->{int c=Double.compare(b.score,a.score);return c!=0?c:a.text.compareTo(b.text);});
+        if(result.size()>4)result=new ArrayList<>(result.subList(0,4));
+        personalPhraseCache=Collections.unmodifiableList(result);
+        return personalPhraseCache;
+    }
+    private List<String> topObserved(String prev,String prev2,Set<String> candidates,int limit){
+        java.util.function.ToDoubleFunction<String> score=word->{
+            Word w=words.get(word);
+            int count=prev2.isEmpty()?get(pairs,key(prev,word)):get(triples,key(prev2,prev,word));
+            if(count<2||!PersonalNextWords.valid(word)||word.length()>32)return -1;
+            return Math.log1p(count)+(w!=null&&w.baseRank>=180?.8:0);
+        };
+        java.util.Comparator<String> bestFirst=(a,b)->{
+            int c=Double.compare(score.applyAsDouble(b),score.applyAsDouble(a));return c!=0?c:a.compareTo(b);};
+        java.util.PriorityQueue<String> heap=new java.util.PriorityQueue<>(limit,bestFirst.reversed());
+        for(String word:candidates){
+            if(score.applyAsDouble(word)<0)continue;
+            if(heap.size()<limit)heap.add(word);
+            else if(bestFirst.compare(word,heap.peek())<0){heap.poll();heap.add(word);}
+        }
+        List<String> out=new ArrayList<>(heap);out.sort(bestFirst);return out;
+    }
+    private void addPersonalPhrase(Map<String,PersonalPhrase> out,List<String> context,int at,int count,String...parts){
+        if(count<2)return;
+        List<String> forms=new ArrayList<>();
+        double specificity=0;boolean newContent=false;
+        for(int i=0;i<parts.length;i++){
+            String k=parts[i];Word w=words.get(k);String surface=w==null?k:w.surface;
+            if(!PersonalNextWords.valid(surface)||surface.length()>32)return;
+            forms.add(surface);
+            if(i>0&&k.length()>=4&&w!=null&&w.baseRank>=180&&!context.contains(k)){
+                specificity+=1.2;newContent=true;
+            }
+        }
+        // Avoid echoing existing words or giving common function words as a
+        // new topic. At least one novel content word must be observed.
+        if(!newContent)return;
+        double score=Math.log1p(count)+specificity+(parts.length==3?.6:0)
+            -0.035*(context.size()-1-at);
+        PersonalPhrase phrase=new PersonalPhrase(forms,count,score);
+        if(phrase.text.length()>75)return;
+        String k=norm(phrase.text);
+        PersonalPhrase old=out.get(k);
+        if(old==null||score>old.score)out.put(k,phrase);
+    }
+
     /** A bounded snapshot of real observations for the LLM prompt. Never
      * expose generic dictionary entries as personal statistics. */
     synchronized List<GemmaPrompt.Evidence> gemmaEvidence(String rawPrefix,String prev,
@@ -713,7 +812,7 @@ public final class PredictionModel {
     private void includeCustomCompletion(List<String> ranked,String rawPrefix,String prefix,int limit) {
         for(String shown:ranked) {
             Word w=words.get(norm(shown));
-            if(w!=null && w.baseRank==UNKNOWN_RANK && w.typed>0 &&
+            if(w!=null && w.baseRank==UNKNOWN_RANK && (w.typed>0||w.selected>0) &&
                 norm(shown).startsWith(prefix))return;
         }
         Word best=null;
@@ -745,7 +844,7 @@ public final class PredictionModel {
         java.util.Set.of("okay","ok","cool","internet","email","computer","app",
             "online","wifi","video","smartphone","software","chat","google","youtube");
     private boolean languageCompatible(String token,Word word,String language) {
-        if(word==null || word.typed>0 || INTERNATIONAL.contains(token))return true;
+        if(word==null || word.typed>0 || word.selected>0 || INTERNATIONAL.contains(token))return true;
         if("en".equals(language))
             return word.enRank!=UNKNOWN_RANK || word.deRank==UNKNOWN_RANK;
         if("de".equals(language))

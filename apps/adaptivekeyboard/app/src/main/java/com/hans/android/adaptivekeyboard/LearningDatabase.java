@@ -14,7 +14,9 @@ public final class LearningDatabase extends SQLiteOpenHelper {
     private final ExecutorService disk = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "keyboard-local-database"); t.setDaemon(true); return t;
     });
-    public LearningDatabase(Context c) { super(c, "learned.db", null, 7); }
+    public LearningDatabase(Context c) { this(c,"learned.db"); }
+    // Named fixture database for on-device persistence tests.
+    LearningDatabase(Context c,String name) { super(c,name,null,7); }
 
     @Override public void onCreate(SQLiteDatabase d) {
         d.execSQL("CREATE TABLE words(token TEXT PRIMARY KEY, surface TEXT NOT NULL, typed INTEGER NOT NULL DEFAULT 0, selected INTEGER NOT NULL DEFAULT 0, last_used_ms INTEGER NOT NULL DEFAULT 0)");
@@ -290,12 +292,39 @@ public final class LearningDatabase extends SQLiteOpenHelper {
             } finally {db.endTransaction();}
         });
     }
-    public void countLearnedWords(java.util.function.IntConsumer result) {
+    /** The historical typed column counts ALL confirmed uses; selected is
+     * a subset. Expose both accurately without migrating or rewriting it.
+     * Account for selected-only legacy records as well. */
+    static final class LearningStats {
+        final long words,confirmed,manual,selected,pairs,triples;
+        LearningStats(long words,long confirmed,long manual,long selected,long pairs,long triples){
+            this.words=words;this.confirmed=confirmed;this.manual=manual;this.selected=selected;
+            this.pairs=pairs;this.triples=triples;
+        }
+        String report(){
+            return "Saved unique words: "+words+"\nConfirmed word uses: "+confirmed+
+                "\nManually typed uses: "+manual+"\nSelected suggestion uses: "+selected+
+                "\nSaved word pairs: "+pairs+"\nSaved word triples: "+triples;
+        }
+    }
+    void readLearningStats(java.util.function.Consumer<LearningStats> result){
         disk.execute(() -> {
-            try(Cursor c=getReadableDatabase().rawQuery("SELECT count(*) FROM words WHERE typed>0",null)) {
-                if(c.moveToFirst())result.accept(c.getInt(0));
+            LearningStats stats=null;
+            try(Cursor c=getReadableDatabase().rawQuery(
+                "SELECT count(*),coalesce(sum(max(typed,selected)),0),"+
+                "coalesce(sum(max(0,typed-selected)),0),coalesce(sum(selected),0),"+
+                "(SELECT count(*) FROM pairs WHERE cnt>0),"+
+                "(SELECT count(*) FROM triples WHERE cnt>0) FROM words WHERE typed>0 OR selected>0",null)){
+                if(c.moveToFirst())stats=new LearningStats(c.getLong(0),c.getLong(1),c.getLong(2),
+                    c.getLong(3),c.getLong(4),c.getLong(5));
+            }catch(RuntimeException error){
+                android.util.Log.e("KontextTastatur","Learning statistics unavailable",error);
             }
+            result.accept(stats);
         });
+    }
+    public void countLearnedWords(java.util.function.IntConsumer result) {
+        readLearningStats(stats->{if(stats!=null)result.accept((int)Math.min(Integer.MAX_VALUE,stats.words));});
     }
     public void readClipboard(java.util.function.Consumer<List<String>> loaded) {
         disk.execute(() -> {
@@ -312,6 +341,9 @@ public final class LearningDatabase extends SQLiteOpenHelper {
     }
     private final java.util.concurrent.atomic.AtomicBoolean closed=
         new java.util.concurrent.atomic.AtomicBoolean(false);
+    boolean awaitClosed(long timeoutMillis)throws InterruptedException{
+        return disk.awaitTermination(timeoutMillis,java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
     @Override public void close() {
         if(!closed.compareAndSet(false,true))return;
         // Do not close SQLite while queued learning writes or an async restore
