@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.38.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.39.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||
                     !actual.endsWith(PredictionTimings.debugReport())||
                     !actual.contains("2,500,0,0,0,0,0,0,0,0,0,500,0,0,0,0"))
@@ -218,6 +218,36 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 .append(steps-1).append(" successive edits; model-scored candidate rules retained.\n");
         }
     }
+    private void openingCheck(File model,StringBuilder report)throws Exception{
+        PredictionModel p=new PredictionModel();CommonLexiconCase.seed(p);
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Opening model unavailable");
+            e.optimization(2);
+            for(String seed:Arrays.asList("","I ","Ich ","We ","Wir ")){
+                p.clearLearningData();e.clear();String text=seed;
+                for(int i=0;i<10;i++){
+                    TextContext tc=TextContext.fromBeforeCursor(text);
+                    String lang=LanguageContext.detect(text,p);
+                    List<GemmaPrompt.Evidence> evidence=p.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,lang);
+                    GemmaPrompt.Request request=GemmaPrompt.contextStableRequest(p,text,tc,evidence,Collections.emptyList());
+                    List<String> lower=GemmaPrompt.rankGenerated(Collections.emptyList(),
+                        e.predict(model,request,6,6,Collections.emptyList(),()->true),request,3);
+                    if(lower.isEmpty())throw new AssertionError("No opening predictions for "+text);
+                    String selected=lower.get(0);
+                    if(i==0&&Arrays.asList("q","question","text").contains(TextContext.normalize(selected)))
+                        throw new AssertionError("Opening prompt artifact "+selected);
+                    TextContext prev=TextContext.fromBeforeCursor(text);
+                    if(!prev.previous.isEmpty()&&TextContext.normalize(prev.previous).equals(TextContext.normalize(prev.beforePrevious))&&
+                        TextContext.normalize(prev.previous).equals(TextContext.normalize(selected)))
+                        throw new AssertionError("Third repeated word: "+text+selected);
+                    text+=selected+" ";
+                }
+                report.append("Synthetic selection from ").append(seed.isEmpty()?"empty":seed.trim())
+                    .append(": ").append(text.trim()).append('\n');
+            }
+        }
+        report.append("PASS: five ten-word opening rollouts; no Q/Text initial artifact or unsupported triple repetition.\n");
+    }
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
@@ -244,6 +274,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
             report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            if(args!=null&&"true".equals(args.getString("opening_only"))){
+                openingCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("stable_context_only"))){
                 stableContextCheck(model,report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;

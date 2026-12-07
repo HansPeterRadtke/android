@@ -1,6 +1,50 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.38.0 — stable context across unfinished-word edits (December 7, 2026)
+## Current version 0.39.0 — natural message openings (December 7, 2026)
+
+The owner's second 0.38.0 handset report showed a median of 472 ms over
+20 displayed predictions, versus 1387.5 ms in the earlier 0.37.0 report.
+Fifteen of the 20 samples reused all context tokens. Two fully cached
+requests took about 80 ms. These sessions are not controlled identical
+workloads. The remaining context-recalculation cost and handset ARM
+performance are not solved by this opening-quality release.
+
+The owner also reported unnatural opening sequences such as "Q Q Text".
+A local probe reproduced the raw LFM start-of-sequence top prediction
+"Q", followed by further question/answer artifacts. Model-only selection
+from empty context reproduced ten consecutive Qs. Five opening-prompt
+policies were compared on 73 synthetic bilingual opening and short-context
+cases, plus 25 unforced ten-selection rollouts. The selected language-aware
+conversational frame increased acceptable neural top-one predictions from
+26/73 to 35/73, neural top-three hits from 40/73 to 43/73, and either-row
+hits from 66/73 to 68/73. The reference targets are prespecified plausible
+alternatives, not an objective unique correct first word. The seven original
+short-context cases retained five combined target hits under this frame.
+
+The production policy adds a short English or German conversational frame
+only until three completed words of actual context exist. The language
+decision uses the existing detector and observed opening-word evidence;
+typed prefixes and supplied candidates retain their existing constraints.
+The frame is not inserted into the editor or personal learning history.
+Longer contexts retain the previous prompt policy. One German rollout
+also exposed repetition later in a sentence. A narrowly scoped safeguard
+prevents an untyped third consecutive identical neural suggestion unless
+a matching repetition was actually learned in that context; deliberate
+typed prefixes and independent upper-row statistics are not suppressed.
+The model, native runtime, context-caching implementation, user history,
+and download identity are unchanged. No promise of perfect language or
+prediction quality is made.
+
+All 226 JVM tests passed. Android API 34 x86_64 emulator upgraded in place
+to 0.39.0, reused and verified the existing model, then passed five
+ten-selection opening rollouts, from empty text and English/German
+first-word seeds, without the Q/Text opening artifact or unsupported triple
+repetition. Debug copy and selectable-text instrumentation passed again.
+Physical handset behavior with this update remains to be verified.
+Evidence:
+ /data/var/keyboard-gemma-270m-test/opening-quality-20261207.
+
+## Version 0.38.0 — stable context across unfinished-word edits (December 7, 2026)
 
 The user's real Android API 31 handset reported 20 displayed-prediction
 samples: mean 1336.4 ms, median 1387.5 ms, with mean context processing

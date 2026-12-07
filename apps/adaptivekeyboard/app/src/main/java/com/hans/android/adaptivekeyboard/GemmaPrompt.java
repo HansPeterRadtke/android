@@ -114,7 +114,35 @@ final class GemmaPrompt {
         String prompt=context.prompt;
         String start="Predict the next single word. Previously used candidate words and frequencies: ";
         if(prompt.startsWith(start))prompt="Previously used words and frequencies: "+prompt.substring(start.length());
+        // LFM's unconditioned BOS distribution favors question/answer
+        // markers, not conversational first words. A short frame supplies
+        // the missing genre only until there are three completed words of
+        // actual context. Never insert the frame into the editor or history.
+        if(actual.completed.isEmpty()||actual.completed.split("\\s+").length<=2){
+            String language=openingLanguage(model,before,tc,stable);
+            String frame="de".equals(language)?"Anfang einer Nachricht:":"A casual message:";
+            if(prompt.startsWith("Previously used words and frequencies: ")){
+                int at=prompt.indexOf(". Text: ");
+                if(at>=0)prompt=prompt.substring(0,at+2)+frame+" "+prompt.substring(at+8);
+                else prompt=frame+(actual.completed.isEmpty()?"":" "+actual.completed);
+            }else prompt=frame+(actual.completed.isEmpty()?"":" "+actual.completed);
+        }
         return new Request(prompt,actual.completed,actual.fragment,actual.evidence,actual.candidates);
+    }
+    private static String openingLanguage(PredictionModel model,String before,TextContext tc,List<Evidence> stable){
+        String language=LanguageContext.detect(before,model);
+        if(!tc.previous.isEmpty())return language;
+        double signal=model.signal(norm(tc.prefix));
+        if(Math.abs(signal)>=.6)return signal>0?"en":"de";
+        double balance=0,weight=0;
+        for(Evidence h:stable){
+            double s=model.signal(norm(h.word));
+            if(s==0)s=CommonLexiconCase.languageSignal(norm(h.word));
+            double count=Math.log1p(h.contextualCount()>0?h.contextualCount():h.count());
+            balance+=s*count;weight+=Math.abs(s)*count;
+        }
+        if(weight>0&&Math.abs(balance)>=.25*weight)return balance>0?"en":"de";
+        return language;
     }
     static boolean exact(String word,String prefix){return norm(word).startsWith(norm(prefix));}
     static boolean compatible(String word,String prefix){
@@ -147,11 +175,16 @@ final class GemmaPrompt {
         for(String word:statistics)excluded.add(norm(word));
         Map<String,Double> scores=new HashMap<>();
         Map<String,String> forms=new HashMap<>();
+        TextContext completed=TextContext.fromBeforeCursor(request.completed+" ");
+        String repeated=request.fragment.isEmpty()&&norm(completed.previous).equals(norm(completed.beforePrevious))?
+            norm(completed.previous):"";
         for(ScoredWord w:generated){
             if(!PersonalNextWords.valid(w.word)||!Double.isFinite(w.logProbability)||
                 !compatible(w.word,request.fragment))continue;
             String key=norm(w.word);
             if(excluded.contains(key))continue;
+            if(!repeated.isEmpty()&&repeated.equals(key)&&
+                request.evidence.stream().noneMatch(e->e.triple>0&&norm(e.word).equals(key)))continue;
             // Fuzzy alternatives require a real dictionary/history candidate.
             // Exact-prefix open model generation remains unrestricted.
             if(!exact(w.word,request.fragment)&&request.candidates.stream().noneMatch(c->norm(c).equals(key)))continue;
