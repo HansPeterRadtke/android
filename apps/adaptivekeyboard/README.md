@@ -1,6 +1,58 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.34.0 — independent statistical and LLM rows (December 6, 2026)
+## Current version 0.35.0 — LFM2.5 230M QAD Q4 (December 7, 2026)
+
+The selected local model is now Liquid AI LFM2.5 230M QAD Q4_0, acquired
+from the publisher's immutable GGUF repository revision
+03502067c64ce32ac4fe87b0cec0310a1a13d3e9. The file is exactly 149,081,056 bytes,
+SHA-256 e75f83268de11b2a1bcfab5f3b5c5c0c97569ddbbc0990aad88437e45b8ba292.
+The model is downloaded separately into the private no-backup directory
+lfm-model-v1. The existing Gemma directory is deliberately preserved, but its
+weights are no longer used. The existing application identity, signing
+certificate, settings, personal-history database schema, uppercase handling,
+spacing, privacy and two-row separation are unchanged. During the initial
+download, the upper statistical row continues working; unused lower slots
+remain the existing functional controls. The new download pause preference
+is separate from the previous Gemma download. The publisher license is
+included and linked from settings. No model weights or private history
+are committed to the repository.
+
+Keep the proven natural-completion prompt and single-word prefix-constrained
+decoder. Relevant personal statistics remain in the prompt. The model
+still supports the same bounded one-edit dictionary spelling correction.
+Multiple-error correction is not solved by this change. Internal GemmaEngine,
+GemmaPrompt and JNI names remain stable for the existing reproducible
+benchmark harness; these classes are generic model inference mechanisms.
+
+Selection evidence: the same 227 synthetic German/English cases and six
+prediction variants were evaluated for each of five alternative checkpoints.
+LFM 230M QAD Q4 achieved 168/227 target hits in either row (74.01%),
+compared with 170/227 (74.89%) for Gemma 270M base Q8. On the Nitro CPU
+benchmark, the median was 213.1 ms versus 360.5 ms; the model selection
+uses this quality/storage/latency tradeoff, not a claim of superior accuracy.
+These are selection-set scores, not an independent real-typing holdout.
+Complete comparison evidence remains under
+/data/var/keyboard-gemma-270m-test/same-size-model-search-20261207.
+
+Release verification: all 218 JVM tests passed. Android API 34 x86_64
+emulator installed in place over version 0.34.0, downloaded the exact
+LFM file, paused/resumed from 5,189,477 bytes, verified SHA-256, loaded
+the pinned Android native runtime, and reused the model on the next
+process. Seven deterministic hybrid-state cache checks (same context,
+changed prefix, appended context, earlier edit, language change and
+sentence opening) produced identical candidate words with warm and cold
+state. Native smoke test matched five of seven exact reference targets:
+the German screwdriver case produced the synonymous Schraubenzieher
+instead of Schraubendreher; the Blüten case produced related alternatives.
+All seven produced valid constrained words. The real IME showed three
+statistical and three distinct LFM suggestions; tapping the lower-center
+word inserted it without an unwanted trailing space. Emulator fixture
+database and original default IME were restored. The previous downloaded
+Gemma file was retained. Warm real IME inference in this emulator example
+was 563–856 ms, not a verified 41% handset speed improvement. Both ABIs
+are packaged; no physical handset has yet been updated or benchmarked.
+
+## Version 0.34.0 — independent statistical and LLM rows (December 6, 2026)
 
 The owner's explicit row-separation requirement supersedes the combined ranking
 described in the version 0.33 history below. The upper three slots use the

@@ -21,7 +21,7 @@ public final class SettingsActivity extends Activity {
     private LinearLayout layout;
     private TextView learnedCount;
     private LearningDatabase history;
-    private GemmaModelStore modelStore;
+    private LocalModelStore modelStore;
     private TextView modelStatus;
     private Button modelDownload;
     private CheckBox neuralCheck;
@@ -59,7 +59,7 @@ public final class SettingsActivity extends Activity {
         layout=new LinearLayout(this); layout.setPadding(dp(22),dp(26),dp(22),dp(24));layout.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(layout); setContentView(scroll);
         label("KontextTastatur",24);
-        label("Deutsch QWERTZ. Oben drei statistische Vorschläge, unten drei Gemma-LLM-Vorschläge. Die stärksten Treffer stehen jeweils in der Mitte. Wortvorschläge fügen nur bei Bedarf vor dem nächsten Wort ein Leerzeichen ein; Satzzeichen werden direkt angefügt. Bestätigte Wörter und persönliche Leerzeichen-Gewohnheiten werden nur lokal gespeichert.",15);
+        label("Deutsch QWERTZ. Oben drei statistische Vorschläge, unten drei LFM-LLM-Vorschläge. Die stärksten Treffer stehen jeweils in der Mitte. Wortvorschläge fügen nur bei Bedarf vor dem nächsten Wort ein Leerzeichen ein; Satzzeichen werden direkt angefügt. Bestätigte Wörter und persönliche Leerzeichen-Gewohnheiten werden nur lokal gespeichert.",15);
         action("1. Tastatur in Android aktivieren",() -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
         action("2. KontextTastatur auswählen",() -> {
             InputMethodManager imm=(InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -88,8 +88,8 @@ public final class SettingsActivity extends Activity {
         emailTest.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         layout.addView(emailTest,new LinearLayout.LayoutParams(-1,dp(52)));
         label("Neuronale Wortvorhersage (Deutsch und Englisch)",19);
-        label("Gemma 3 270M (Google, Q8): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (291,5 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich Gemma-Vorschläge; freie Plätze bleiben Funktionsschaltflächen.",14);
-        modelStore=GemmaModelStore.get(this);
+        label("LFM2.5 230M (Liquid AI, QAD Q4): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (149,1 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich LFM-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Ein bereits geladenes Gemma-Modell bleibt beim Update gespeichert, wird aber nicht mehr benutzt.",14);
+        modelStore=LocalModelStore.get(this);
         modelStatus=new TextView(this);modelStatus.setText(modelStore.status());layout.addView(modelStatus);
         modelDownload=new Button(this);modelDownload.setAllCaps(false);modelDownload.setText("Modell laden / fortsetzen");
         modelDownload.setOnClickListener(v->{
@@ -102,9 +102,9 @@ public final class SettingsActivity extends Activity {
             modelHandler.removeCallbacks(modelPoll);modelHandler.post(modelPoll);
         });
         layout.addView(modelDownload,new LinearLayout.LayoutParams(-1,-2));
-        action("Gemma 3 Modell und Nutzungsbedingungen",()->{
-            try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://ai.google.dev/gemma/terms")));}
-            catch(Exception e){new AlertDialog.Builder(this).setMessage("https://ai.google.dev/gemma/terms").setPositiveButton("OK",null).show();}
+        action("LFM2.5 Modell und Nutzungsbedingungen",()->{
+            try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(LocalModelStore.LICENSE_URL)));}
+            catch(Exception e){new AlertDialog.Builder(this).setMessage(LocalModelStore.LICENSE_URL).setPositiveButton("OK",null).show();}
         });
         action("Englisches Chime-Modell und Lizenz",() -> {
             Intent i=new Intent(Intent.ACTION_VIEW,
@@ -121,7 +121,7 @@ public final class SettingsActivity extends Activity {
                 .setPositiveButton("OK",null).show();}
         });
         CheckBox neural=new CheckBox(this);neuralCheck=neural;
-        neural.setText("Lokale neuronale Vorschläge (Gemma / Offline-Ersatz) verwenden");
+        neural.setText("Lokale neuronale Vorschläge (LFM2.5 230M) verwenden");
         neural.setChecked(getSharedPreferences("keyboard_settings",0).getBoolean("neural_predictions",true));
         neural.setOnCheckedChangeListener((button,checked)-> {
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("neural_predictions",checked).apply();

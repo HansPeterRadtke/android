@@ -5,7 +5,7 @@ import java.text.Normalizer;
 
 /** Pure policy: completed context, active word, small evidence list. The
  * fragment is a decoding constraint, not a repeatedly rewritten instruction.
- * Keep raw text last so the base (not instruction-tuned) model continues it.
+ * Keep raw text last: natural continuation won for both base and instruction-trained models. Legacy class name retained for benchmark compatibility.
  */
 final class GemmaPrompt {
     static final int MAX_CHARS=1600, MAX_HISTORY=8, MAX_CANDIDATES=12;

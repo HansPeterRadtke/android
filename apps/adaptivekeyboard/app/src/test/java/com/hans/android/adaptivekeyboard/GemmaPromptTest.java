@@ -121,14 +121,22 @@ public class GemmaPromptTest {
         assertTrue(m.gemmaSpellingCandidates("Bluten","viele","wachsen","de",4).contains("Blüten"));
     }
     @Test public void downloadRejectsUntrustedHostsAndWrongRanges()throws Exception{
-        assertTrue(GemmaModelStore.trustedHost("huggingface.co"));
-        assertTrue(GemmaModelStore.trustedHost("us.aws.cdn.hf.co"));
-        assertFalse(GemmaModelStore.trustedHost("huggingface.co.example.org"));
-        assertFalse(GemmaModelStore.trustedHost("evil-hf.co"));
-        assertEquals(99,GemmaModelStore.rangeEnd("bytes 50-99/100",50,100));
+        assertTrue(LocalModelStore.trustedHost("huggingface.co"));
+        assertTrue(LocalModelStore.trustedHost("us.aws.cdn.hf.co"));
+        assertFalse(LocalModelStore.trustedHost("huggingface.co.example.org"));
+        assertFalse(LocalModelStore.trustedHost("evil-hf.co"));
+        assertEquals(99,LocalModelStore.rangeEnd("bytes 50-99/100",50,100));
         for(String invalid:Arrays.asList("bytes 0-99/100","bytes 50-100/100","bytes 50-99/101","bytes 50-49/100","")){
-            try{GemmaModelStore.rangeEnd(invalid,50,100);fail(invalid);}
+            try{LocalModelStore.rangeEnd(invalid,50,100);fail(invalid);}
             catch(java.io.IOException expected){}
         }
+    }
+    @Test public void lfmArtifactHasSeparateImmutableIdentity(){
+        assertEquals(149081056L,LocalModelStore.SIZE);
+        assertEquals("e75f83268de11b2a1bcfab5f3b5c5c0c97569ddbbc0990aad88437e45b8ba292",LocalModelStore.SHA256);
+        assertEquals("lfm-model-v1",LocalModelStore.DIRECTORY);
+        assertNotEquals("gemma-model-v1",LocalModelStore.DIRECTORY);
+        assertNotEquals("gemma_download_paused",LocalModelStore.PAUSE_KEY);
+        assertTrue(LocalModelStore.MODEL_URL.endsWith("/03502067c64ce32ac4fe87b0cec0310a1a13d3e9/LFM2.5-230M-QAD-Q4_0.gguf"));
     }
 }

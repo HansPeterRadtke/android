@@ -77,3 +77,18 @@ runtime is llama.cpp revision 254098a279691615438f1a1bbe87f372199e13ea
 from https://github.com/ggml-org/llama.cpp. Its MIT license is retained in
 third_party/gemma/llama.cpp-LICENSE.txt and the APK license assets.
 The existing personal statistics stay entirely on the device.
+
+
+## Version 0.35.0 — downloadable LFM model
+
+The selected GGUF is Liquid AI LFM2.5 230M QAD Q4_0 from the official
+repository https://huggingface.co/LiquidAI/LFM2.5-230M-GGUF, pinned revision
+03502067c64ce32ac4fe87b0cec0310a1a13d3e9. The original model card is
+https://huggingface.co/LiquidAI/LFM2.5-230M. The publisher's LFM Open
+License v1.0, including its commercial-use revenue threshold, applies;
+it is not the llama.cpp MIT license. The exact upstream LICENSE and
+qad/LICENSE were verified to be identical. A copy is retained in
+third_party/lfm/LFM-LICENSE.txt and the APK license assets. No weights
+are embedded in the APK. The pinned CPU-local llama.cpp runtime and its
+existing MIT license are unchanged. No user text or personal statistics
+are transmitted by the model downloader.

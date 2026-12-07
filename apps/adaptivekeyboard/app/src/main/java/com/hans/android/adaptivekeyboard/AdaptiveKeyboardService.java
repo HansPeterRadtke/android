@@ -84,11 +84,11 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     private int lastCandidateRevision=-1;
     private long uiSnapshotTotalNs,uiSnapshotMaxNs;
     private static final int REFRESH_DELAY_MS=55;
-    // Gemma is acquired separately from the APK and remains CPU-local.
-    private final GemmaEngine gemma=new GemmaEngine();
-    private GemmaModelStore gemmaStore;
-    private Runnable gemmaReady;
-    private volatile long gemmaEditorEpoch;
+    // The selected local model is acquired separately from the APK and remains CPU-local.
+    private final GemmaEngine localEngine=new GemmaEngine();
+    private LocalModelStore localModelStore;
+    private Runnable localModelReady;
+    private volatile long localModelEpoch;
     private volatile GermanCaseModel germanCaseModel;
     private volatile int predictionRevision=0;
     private boolean manualShiftPending=false;
@@ -170,10 +170,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     @Override public void onCreate() {
         super.onCreate();active=this;
         predictions=new PredictionModel();database=new LearningDatabase(this);
-        gemmaStore=GemmaModelStore.get(this);
-        gemmaReady=()->handler.post(()->{if(active==this)refreshSuggestions();});
-        gemmaStore.addReadyListener(gemmaReady);
-        if(neuralEnabled())gemmaStore.ensure();
+        localModelStore=LocalModelStore.get(this);
+        localModelReady=()->handler.post(()->{if(active==this)refreshSuggestions();});
+        localModelStore.addReadyListener(localModelReady);
+        if(neuralEnabled())localModelStore.ensure();
         TokenHistory loadedTokens=new TokenHistory();
         database.restoreTokensAsync(loadedTokens,() -> handler.post(() -> {
             if(active!=this)return;
@@ -227,7 +227,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 android.util.Log.w("KontextTastatur","Optional sentence association data unavailable",problem);
             }
             handler.post(() -> {if(active==this)refreshSuggestions();});
-            // The lower row is Gemma-only. Do not initialize the superseded
+            // The lower row is LFM-only. Do not initialize the superseded
             // tiny neural models or use them to populate either row.
             GermanCaseModel caseModel=null;
             try(java.io.InputStream caseStream=getAssets().open("de_word_case.gcase")) {
@@ -299,8 +299,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         languageWorker.shutdownNow();
         // The worker owns the native handle. Run disposal after any active
         // inference, without blocking Android's service-destruction thread.
-        if(gemmaStore!=null&&gemmaReady!=null)gemmaStore.removeReadyListener(gemmaReady);
-        neuralWorker.execute(gemma::close);
+        if(localModelStore!=null&&localModelReady!=null)localModelStore.removeReadyListener(localModelReady);
+        neuralWorker.execute(localEngine::close);
         neuralWorker.shutdown();
         fastPredictWorker.shutdownNow();
         germanCaseModel=null;
@@ -315,10 +315,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     public static void refreshSettings() {
         if(active!=null) {
             boolean next=active.getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
-            if(next!=active.privateMode){active.gemmaEditorEpoch++;active.neuralWorker.execute(active.gemma::clear);}
+            if(next!=active.privateMode){active.localModelEpoch++;active.neuralWorker.execute(active.localEngine::clear);}
             active.privateMode=next;
-            if(active.gemmaStore!=null&&active.neuralEnabled())active.gemmaStore.ensure();
-            if(!active.neuralEnabled())active.neuralWorker.execute(active.gemma::close);
+            if(active.localModelStore!=null&&active.neuralEnabled())active.localModelStore.ensure();
+            if(!active.neuralEnabled())active.neuralWorker.execute(active.localEngine::close);
             active.refreshSuggestions();
         }
     }
@@ -476,8 +476,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
            level!=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN &&
            !neuralWorker.isShutdown()){
-            gemmaEditorEpoch++;
-            neuralWorker.execute(gemma::close);
+            localModelEpoch++;
+            neuralWorker.execute(localEngine::close);
         }
     }
     @Override public void onStartInput(EditorInfo attribute, boolean restarting) {
@@ -493,8 +493,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         boolean sameField=restarting && sameIdentity && info.inputType==attribute.inputType &&
             editorKind==nextKind && sensitive==nextSensitive;
         if(!sameField) {
-            gemmaEditorEpoch++;
-            neuralWorker.execute(gemma::clear);
+            localModelEpoch++;
+            neuralWorker.execute(localEngine::clear);
             selectionSpacing.clear();spacingPendingSymbol="";
             symbolRun.clear();
             if(!sameIdentity || !nextSensitive)finishTypedDraft();
@@ -552,8 +552,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         refreshSettings();captureClipboard();refreshSuggestions();
     }
     @Override public void onFinishInput() {
-        gemmaEditorEpoch++;
-        if(!neuralWorker.isShutdown())neuralWorker.execute(gemma::clear);
+        localModelEpoch++;
+        if(!neuralWorker.isShutdown())neuralWorker.execute(localEngine::clear);
         symbolRun.clear();
         finishTypedDraft();
         super.onFinishInput();
@@ -687,8 +687,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         toolbarAction(privateMode?"🔒":"◉","Privatmodus",() -> {
             draft.reset();clearSavedDraft();
             privateMode=!privateMode;
-            gemmaEditorEpoch++;
-            neuralWorker.execute(gemma::clear);
+            localModelEpoch++;
+            neuralWorker.execute(localEngine::clear);
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("incognito",privateMode).apply();
             renderToolbar();updatePredictionRowVisibility();refreshSuggestions();
             toast(privateMode?"Privatmodus an":"Privatmodus aus");
@@ -969,9 +969,9 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             // Even six confirmed statistical choices cannot suppress the
             // independent LLM row. Preserve punctuation-run behavior.
             if(!neuralEnabled()||symbolPrefix)return;
-            final java.io.File gemmaFile=gemmaStore==null?null:gemmaStore.file();
-            final long epoch=gemmaEditorEpoch;
-            if(gemmaFile==null)return;
+            final java.io.File localModelFile=localModelStore==null?null:localModelStore.file();
+            final long epoch=localModelEpoch;
+            if(localModelFile==null)return;
             List<GemmaPrompt.Evidence> history=predictions.gemmaEvidence(
                 context.prefix,context.previous,context.beforePrevious,language);
             List<String> spellings=new ArrayList<>();
@@ -979,26 +979,26 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 spellings.addAll(predictions.gemmaSpellingCandidates(context.prefix,
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
-            final GemmaPrompt.Request gemmaRequest=GemmaPrompt.request(before,context.prefix,history,spellings);
+            final GemmaPrompt.Request localModelRequest=GemmaPrompt.request(before,context.prefix,history,spellings);
             handler.post(() -> {
                 if(revision!=predictionRevision)return;
                 scheduledNeural=() -> {
                     if(revision!=predictionRevision)return;
                     neuralWorker.execute(() -> {
-                        if(revision!=predictionRevision||!neuralEnabled()||epoch!=gemmaEditorEpoch)return;
+                        if(revision!=predictionRevision||!neuralEnabled()||epoch!=localModelEpoch)return;
                         long start=android.os.SystemClock.elapsedRealtimeNanos();
                         // Ask for six scored alternatives to allow exclusion of
                         // the three words already displayed in the upper row.
-                        List<GemmaPrompt.ScoredWord> generated=gemma.predict(gemmaFile,gemmaRequest,
+                        List<GemmaPrompt.ScoredWord> generated=localEngine.predict(localModelFile,localModelRequest,
                             6,epoch,statistical);
-                        if(revision!=predictionRevision||epoch!=gemmaEditorEpoch)return;
+                        if(revision!=predictionRevision||epoch!=localModelEpoch)return;
                         List<String> lower=GemmaPrompt.rankGenerated(statistical,generated,
-                            gemmaRequest,SuggestionSlots.ROW_COUNT);
-                        android.util.Log.i("KeyboardGemma","Prediction candidates="+generated.size()+
+                            localModelRequest,SuggestionSlots.ROW_COUNT);
+                        android.util.Log.i("KeyboardLocalModel","Prediction candidates="+generated.size()+
                             " lower="+lower.size()+" total_ms="+
                             ((android.os.SystemClock.elapsedRealtimeNanos()-start)/1000000));
                         handler.post(()->{
-                            if(active==this&&revision==predictionRevision&&epoch==gemmaEditorEpoch&&
+                            if(active==this&&revision==predictionRevision&&epoch==localModelEpoch&&
                                 !typingSensitive()&&!privateMode&&neuralEnabled()&&
                                 KeyboardLayoutPolicy.predictsIn(mode)){
                                 updateLlmRow(lower,revision);

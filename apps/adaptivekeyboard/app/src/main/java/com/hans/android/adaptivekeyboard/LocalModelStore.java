@@ -21,42 +21,47 @@ import java.util.regex.Pattern;
  * The private partial file survives process death; only a verified file is
  * ever published to the native runtime. A single worker owns all file writes.
  */
-final class GemmaModelStore {
-    static final long SIZE = 291543968L;
-    static final String SHA256 = "3ddca8deeb2336bfc70ce19c78b8b159e707edd94b7f32e108bf3caad7abc278";
-    static final String MODEL_URL = "https://huggingface.co/gguf-org/gemma-3-270m-gguf/resolve/"
-        +"a00e873da73d7eaf9e31c5465f5ded90e3d6e903/gemma-3-270m-q8_0.gguf";
-    private static final String NAME = "gemma-3-270m-q8_0.gguf";
+final class LocalModelStore {
+    static final long SIZE = 149081056L;
+    static final String DISPLAY_NAME = "LFM2.5 230M";
+    static final String DIRECTORY = "lfm-model-v1";
+    static final String PAUSE_KEY = "lfm_download_paused";
+    static final String MODEL_PAGE = "https://huggingface.co/LiquidAI/LFM2.5-230M-GGUF";
+    static final String LICENSE_URL = MODEL_PAGE+"/blob/03502067c64ce32ac4fe87b0cec0310a1a13d3e9/LICENSE";
+    static final String SHA256 = "e75f83268de11b2a1bcfab5f3b5c5c0c97569ddbbc0990aad88437e45b8ba292";
+    static final String MODEL_URL = MODEL_PAGE+"/resolve/"
+        +"03502067c64ce32ac4fe87b0cec0310a1a13d3e9/LFM2.5-230M-QAD-Q4_0.gguf";
+    static final String NAME = "LFM2.5-230M-QAD-Q4_0.gguf";
     private static final Pattern RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
-    private static GemmaModelStore singleton;
+    private static LocalModelStore singleton;
     private final SharedPreferences settings;
     private final File directory, model, partial;
     private final ExecutorService worker=Executors.newSingleThreadExecutor(r -> {
-        Thread t=new Thread(r,"keyboard-gemma-model-download"); t.setDaemon(true);return t;
+        Thread t=new Thread(r,"keyboard-local-model-download"); t.setDaemon(true);return t;
     });
     private final CopyOnWriteArrayList<Runnable> listeners=new CopyOnWriteArrayList<>();
     private volatile boolean busy, ready, paused;
     private volatile long received;
     private volatile String phase="Noch nicht geladen";
     private volatile HttpURLConnection connection;
-    static synchronized GemmaModelStore get(Context c) {
-        if(singleton==null)singleton=new GemmaModelStore(c.getApplicationContext());
+    static synchronized LocalModelStore get(Context c) {
+        if(singleton==null)singleton=new LocalModelStore(c.getApplicationContext());
         return singleton;
     }
-    private GemmaModelStore(Context c) {
+    private LocalModelStore(Context c) {
         settings=c.getSharedPreferences("keyboard_settings",0);
-        directory=new File(c.getNoBackupFilesDir(),"gemma-model-v1");
+        directory=new File(c.getNoBackupFilesDir(),DIRECTORY);
         model=new File(directory,NAME);
         partial=new File(directory,NAME+".part");
-        paused=settings.getBoolean("gemma_download_paused",false);
+        paused=settings.getBoolean(PAUSE_KEY,false);
         received=partial.length();
     }
     File file() {return ready&&model.isFile()&&model.length()==SIZE?model:null;}
     boolean isReady(){return file()!=null;}
     String status() {
-        if(isReady())return "Gemma 3 270M: geprüft, offline verfügbar";
-        if(paused)return String.format(Locale.GERMAN,"Download pausiert · %.1f / 291,5 MB",received/1e6);
-        return String.format(Locale.GERMAN,"%s · %.1f / 291,5 MB",phase,received/1e6);
+        if(isReady())return DISPLAY_NAME+": geprüft, offline verfügbar";
+        if(paused)return String.format(Locale.GERMAN,"Download pausiert · %.1f / %.1f MB",received/1e6,SIZE/1e6);
+        return String.format(Locale.GERMAN,"%s · %.1f / %.1f MB",phase,received/1e6,SIZE/1e6);
     }
     boolean isPaused(){return paused;}
     boolean isBusy(){return busy;}
@@ -64,11 +69,11 @@ final class GemmaModelStore {
     void removeReadyListener(Runnable callback){listeners.remove(callback);}
     void pause(){
         if(isReady())return;
-        paused=true;settings.edit().putBoolean("gemma_download_paused",true).apply();
+        paused=true;settings.edit().putBoolean(PAUSE_KEY,true).apply();
         HttpURLConnection c=connection;if(c!=null)c.disconnect();
     }
     void resume(){
-        paused=false;settings.edit().putBoolean("gemma_download_paused",false).apply();
+        paused=false;settings.edit().putBoolean(PAUSE_KEY,false).apply();
         ensure();
     }
     synchronized void ensure(){
@@ -114,13 +119,13 @@ final class GemmaModelStore {
                     }
                 }
             }catch(Exception error){phase="Modell nicht verfügbar – erneut versuchen";
-                Log.w("KeyboardGemma","Model verification/download failed: "+error.getClass().getSimpleName());}
+                Log.w("KeyboardLocalModel","Model verification/download failed: "+error.getClass().getSimpleName());}
             finally{connection=null;busy=false;}
         });
     }
     private void publishReady(){
         received=SIZE;phase="Modell geprüft";ready=true;
-        Log.i("KeyboardGemma","Verified Gemma model ready");
+        Log.i("KeyboardLocalModel","Verified "+DISPLAY_NAME+" model ready");
         for(Runnable r:listeners)try{r.run();}catch(RuntimeException ignored){}
     }
     static boolean trustedHost(String host){
@@ -146,7 +151,7 @@ final class GemmaModelStore {
             HttpURLConnection c=(HttpURLConnection)url.openConnection();
             connection=c;c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(20000);
             c.setRequestProperty("Accept-Encoding","identity");
-            c.setRequestProperty("User-Agent","KontextTastatur/0.33 Gemma model downloader");
+            c.setRequestProperty("User-Agent","KontextTastatur/0.35 local model downloader");
             if(offset>0)c.setRequestProperty("Range","bytes="+offset+"-");
             if(paused){c.disconnect();throw new IOException("paused");}
             int status;
@@ -162,7 +167,7 @@ final class GemmaModelStore {
         throw new IOException("too many redirects");
     }
     private void transfer()throws IOException{
-        long offset=partial.length();received=offset;phase="Lade Gemma 3 270M";
+        long offset=partial.length();received=offset;phase="Lade "+DISPLAY_NAME;
         HttpURLConnection c=connect(offset);
         try{
             int status=c.getResponseCode();long end;

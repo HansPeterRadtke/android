@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** Thread-confined native engine. The model stays mapped across keystrokes.
+/** Thread-confined native GGUF engine (legacy class/JNI name retained for benchmark compatibility). The model stays mapped across keystrokes.
  * No cloud inference, no prompt logging, no model-generated learning events. */
 final class GemmaEngine implements AutoCloseable {
     private long handle;
@@ -16,7 +16,7 @@ final class GemmaEngine implements AutoCloseable {
     static volatile String runtimeStatus="Noch nicht gestartet";
     private static boolean loadLibrary(){
         try{System.loadLibrary("kontextgemma");return true;}
-        catch(UnsatisfiedLinkError|SecurityException e){Log.w("KeyboardGemma","Native runtime unavailable");return false;}
+        catch(UnsatisfiedLinkError|SecurityException e){Log.w("KeyboardLocalModel","Native runtime unavailable");return false;}
     }
     private static final class Runtime {static final boolean AVAILABLE=loadLibrary();}
     private static byte[] utf8(String value){return value.getBytes(StandardCharsets.UTF_8);}
@@ -28,7 +28,7 @@ final class GemmaEngine implements AutoCloseable {
             handle=nativeOpen(utf8(file.getAbsolutePath()),Math.min(3,java.lang.Runtime.getRuntime().availableProcessors()));
             failed=handle==0;
             runtimeStatus=failed?"Laufzeit nicht verfügbar":"Lokale Laufzeit bereit";
-            if(!failed)Log.i("KeyboardGemma","Local runtime loaded in "+((System.nanoTime()-t)/1000000)+" ms");
+            if(!failed)Log.i("KeyboardLocalModel","Local runtime loaded "+file.getName()+" in "+((System.nanoTime()-t)/1000000)+" ms");
             return !failed;
         }catch(RuntimeException|LinkageError e){failed=true;return false;}
     }
@@ -54,7 +54,7 @@ final class GemmaEngine implements AutoCloseable {
                     result.add(new GemmaPrompt.ScoredWord(word,score));
             }
             return result;
-        }catch(RuntimeException|LinkageError e){Log.w("KeyboardGemma","Inference unavailable");close();failed=true;return Collections.emptyList();}
+        }catch(RuntimeException|LinkageError e){Log.w("KeyboardLocalModel","Inference unavailable");close();failed=true;return Collections.emptyList();}
     }
     void clear(){if(handle!=0)nativeClear(handle);editorEpoch=-1;}
     @Override public void close(){if(handle!=0){nativeClose(handle);handle=0;}editorEpoch=-1;failed=false;runtimeStatus="Noch nicht gestartet";}
