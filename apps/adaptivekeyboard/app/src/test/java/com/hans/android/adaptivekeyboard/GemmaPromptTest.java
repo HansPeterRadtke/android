@@ -139,4 +139,47 @@ public class GemmaPromptTest {
         assertNotEquals("gemma_download_paused",LocalModelStore.PAUSE_KEY);
         assertTrue(LocalModelStore.MODEL_URL.endsWith("/03502067c64ce32ac4fe87b0cec0310a1a13d3e9/LFM2.5-230M-QAD-Q4_0.gguf"));
     }
+    @Test public void stableContextKeepsFrequencyPromptAndDynamicCandidatesSeparate(){
+        PredictionModel m=new PredictionModel();
+        String base="I checked the project. Please open the ";
+        String[] words={"file","folder","settings","report","app","dashboard","project","repository","release"};
+        for(int i=0;i<words.length;i++){
+            int count=90-i*9;
+            m.restoreWord(words[i],count,0);
+            m.restorePair("the",words[i],count);
+            m.restoreTriple("open","the",words[i],count);
+        }
+        String fixed=null;
+        for(String fragment:Arrays.asList("","r","re","rep","repo")){
+            String before=base+fragment;
+            TextContext tc=TextContext.fromBeforeCursor(before);
+            String lang=LanguageContext.detect(before,m);
+            List<GemmaPrompt.Evidence> evidence=m.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,lang);
+            List<String> candidates=Arrays.asList("repository","report","release","folder");
+            GemmaPrompt.Request original=GemmaPrompt.request(before,tc.prefix,evidence,candidates);
+            GemmaPrompt.Request stable=GemmaPrompt.contextStableRequest(m,before,tc,evidence,candidates);
+            assertEquals(original.candidates,stable.candidates);
+            assertEquals(original.fragment,stable.fragment);
+            assertEquals(original.completed,stable.completed);
+            assertEquals(original.evidence,stable.evidence);
+            assertTrue(stable.prompt.startsWith("Previously used words and frequencies: "));
+            assertTrue(stable.prompt.contains("file=90"));
+            assertTrue(stable.prompt.endsWith("Please open the"));
+            if(fixed==null)fixed=stable.prompt;else assertEquals(fixed,stable.prompt);
+            if(fragment.equals("repo"))assertTrue(stable.candidates.contains("repository"));
+        }
+        TextContext next=TextContext.fromBeforeCursor(base+"repository ");
+        assertNotEquals(fixed,GemmaPrompt.contextStableRequest(m,base+"repository ",next,
+            Collections.emptyList(),Collections.emptyList()).prompt);
+    }
+    @Test public void stableContextWithoutHistoryPreservesNaturalContinuation(){
+        PredictionModel m=new PredictionModel();
+        String before="The guitar needs new st";
+        TextContext tc=TextContext.fromBeforeCursor(before);
+        GemmaPrompt.Request r=GemmaPrompt.contextStableRequest(m,before,tc,
+            Collections.emptyList(),Arrays.asList("strings"));
+        assertEquals("The guitar needs new",r.prompt);
+        assertEquals("st",r.fragment);
+        assertEquals(Collections.singletonList("strings"),r.candidates);
+    }
 }

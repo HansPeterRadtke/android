@@ -1,6 +1,49 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.37.0 — copyable performance diagnostics (December 7, 2026)
+## Current version 0.38.0 — stable context across unfinished-word edits (December 7, 2026)
+
+The user's real Android API 31 handset reported 20 displayed-prediction
+samples: mean 1336.4 ms, median 1387.5 ms, with mean context processing
+881.7 ms (66% of total), alternative-path model inference 235.45 ms,
+and selection/ranking 24.25 ms. The previous prefix-dependent frequency
+preamble could change before the completed sentence on each keystroke.
+LFM's recurrent state cannot generally rewind an earlier partial sequence,
+so this can invalidate all context reuse.
+
+The selected compact stable-context variant keeps the completed text and
+its context-specific learned frequency preamble independent of the unfinished
+word. The full prefix-dependent personal history and dictionary candidates
+are still recalculated and passed to the existing constrained word decoder;
+upper-row statistical ranking, model file, model storage, database and native
+runtime are unchanged. The completed-context frequency preamble is shorter
+and no longer repeats an explicit instruction. Individual lower-row
+predictions can change because the model sees a different frequency list.
+The debug report additionally includes prompt token count and reused context
+token count for each retained sample. No new private data is exported.
+
+Selection benchmark on Nitro: all three methods achieved 168/227 intended
+word hits in either row on the original frozen examples. On 30 synthetic
+long-context personal-history streams (235 steps), the original achieved
+150/235 hits, stable full preamble 147/235 and compact stable preamble
+151/235. On 175 within-word steps, exact context reuse increased from
+115/175 to 175/175; mean context processing dropped from 45.63 ms to
+0.16 ms, and median total model calculation from 104.6 to 83.0 ms.
+Within-word target hits were 146/175 before and 147/175 after; three lost
+and four gained hits, so identical prediction lists are not claimed.
+No invalid results occurred. These are synthetic host measurements,
+not a new physical-phone speed measurement.
+
+All 224 JVM tests passed. Android API 34 x86_64 emulator upgraded in place
+to 0.38.0, reused and verified the existing model, then reused all 61
+context tokens on seven consecutive edits in a synthetic personalized
+typing sequence. Those seven native calculations took 1–281 ms after
+1149 ms for the initial cold calculation. Diagnostic copy and selection
+instrumentation also passed. Both native ABIs are unchanged and packaged;
+the actual phone remains unverified. Timing samples are process-local and
+will start empty again after the update. Evidence:
+ /data/var/keyboard-gemma-270m-test/stable-context-20261207.
+
+## Version 0.37.0 — copyable performance diagnostics (December 7, 2026)
 
 Settings now offer a "Debug-Bericht kopieren" button immediately above the
 LLM timing summary. It copies a complete snapshot of the latest 20 retained

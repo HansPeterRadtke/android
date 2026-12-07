@@ -26,7 +26,7 @@ public class PredictionTimingsTest {
         PredictionTimings.clear();
         try{
             long[] m=new long[11];
-            m[7]=3;m[8]=15;m[9]=2;m[10]=4;
+            m[5]=85;m[6]=75;m[7]=3;m[8]=15;m[9]=2;m[10]=4;
             for(int i=1;i<=25;i++)PredictionTimings.record(new PredictionTimings.Sample(
                 0,0,0,0,0,0,0,i*1_000_000L,m));
             String report=PredictionTimings.debugReport();
@@ -35,8 +35,8 @@ public class PredictionTimingsTest {
             for(int i=0;i<lines.length;i++)if(lines[i].startsWith("sample,total,"))header=i;
             assertTrue(header>=0);
             assertEquals(20,lines.length-header-1);
-            assertEquals("1,6,0,0,0,0,0,0,0,0,0,6,3,15,2,4",lines[header+1]);
-            assertEquals("20,25,0,0,0,0,0,0,0,0,0,25,3,15,2,4",lines[lines.length-1]);
+            assertEquals("1,6,0,0,0,0,0,0,0,0,0,6,3,15,2,4,85,75",lines[header+1]);
+            assertEquals("20,25,0,0,0,0,0,0,0,0,0,25,3,15,2,4,85,75",lines[lines.length-1]);
             assertTrue(report.contains("Median 16 ms"));
         }finally{PredictionTimings.clear();}
     }
@@ -44,6 +44,6 @@ public class PredictionTimingsTest {
         PredictionTimings.clear();
         String report=PredictionTimings.debugReport();
         assertTrue(report.contains("Noch keine"));
-        assertTrue(report.endsWith("pruned_paths\n"));
+        assertTrue(report.endsWith("prompt_tokens,reused_context_tokens\n"));
     }
 }

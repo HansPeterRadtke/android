@@ -12,7 +12,7 @@ final class PredictionTimings {
     static final class Sample {
         final long totalNs;
         final long[] stages;
-        final long batches,branchTokens,cacheHits,pruned;
+        final long batches,branchTokens,cacheHits,pruned,promptTokens,reusedContextTokens;
         Sample(long requested,long started,long editor,long ranked,long prepared,
                long inferenceStart,long inferenceEnd,long displayed,long[] nativeMetrics){
             totalNs=duration(requested,displayed);
@@ -24,6 +24,7 @@ final class PredictionTimings {
                 Math.max(0,duration(inferenceStart,inferenceEnd)-context-selection-decoding),
                 context,decoding,selection,duration(inferenceEnd,displayed)
             };
+            promptTokens=nativeMetrics[5];reusedContextTokens=nativeMetrics[6];
             batches=nativeMetrics[7];branchTokens=nativeMetrics[8];
             cacheHits=nativeMetrics[9];pruned=nativeMetrics[10];
         }
@@ -46,21 +47,23 @@ final class PredictionTimings {
         return String.format(Locale.GERMAN,
             "LLM-Laufzeit: Median %d ms (%d Messungen), zuletzt %d ms.\n"+
             "Letzte Vorhersage: Planung %d, Editor %d, Statistik %d, Kandidaten %d, Warteschlange %d, Modellstart/JNI/Rest %d, Kontext %d, Tokenberechnung %d, Auswahl %d, Anzeige %d ms.\n"+
-            "Tokenberechnung: %d Batches, %d Tokens, %d wiederverwendete und %d verworfene Pfade.",
+            "Tokenberechnung: %d Batches, %d Tokens, %d wiederverwendete und %d verworfene Pfade.\n"+
+            "Kontext-Cache: %d von %d Tokens wiederverwendet.",
             ms(median),samples.size(),ms(last.totalNs),ms(t[0]),ms(t[1]),ms(t[2]),ms(t[3]),ms(t[4]),ms(t[5]),
-            ms(t[6]),ms(t[7]),ms(t[8]),ms(t[9]),last.batches,last.branchTokens,last.cacheHits,last.pruned);
+            ms(t[6]),ms(t[7]),ms(t[8]),ms(t[9]),last.batches,last.branchTokens,last.cacheHits,last.pruned,last.reusedContextTokens,last.promptTokens);
     }
     /** Atomic, text-free snapshot of all retained timing samples. */
     static synchronized String debugReport(){
         StringBuilder out=new StringBuilder(summary());
-        out.append("\n\nTiming samples, oldest first (milliseconds; final four columns are counts):\n");
-        out.append("sample,total,planning,editor,statistics,candidates,queue,model_start_jni_other,context,token_inference,selection,display,batches,tokens,reused_paths,pruned_paths\n");
+        out.append("\n\nTiming samples, oldest first (milliseconds; final six columns are counts):\n");
+        out.append("sample,total,planning,editor,statistics,candidates,queue,model_start_jni_other,context,token_inference,selection,display,batches,tokens,reused_paths,pruned_paths,prompt_tokens,reused_context_tokens\n");
         int number=0;
         for(Sample sample:samples){
             out.append(++number).append(',').append(ms(sample.totalNs));
             for(long stage:sample.stages)out.append(',').append(ms(stage));
             out.append(',').append(sample.batches).append(',').append(sample.branchTokens)
-                .append(',').append(sample.cacheHits).append(',').append(sample.pruned);
+                .append(',').append(sample.cacheHits).append(',').append(sample.pruned)
+                .append(',').append(sample.promptTokens).append(',').append(sample.reusedContextTokens);
             out.append('\n');
         }
         return out.toString();

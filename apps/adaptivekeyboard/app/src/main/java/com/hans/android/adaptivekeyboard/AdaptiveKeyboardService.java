@@ -983,7 +983,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 spellings.addAll(predictions.gemmaSpellingCandidates(context.prefix,
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
-            final GemmaPrompt.Request localModelRequest=GemmaPrompt.request(before,context.prefix,history,spellings);
+            final GemmaPrompt.Request localModelRequest=GemmaPrompt.contextStableRequest(predictions,before,context,history,spellings);
             final long preparedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(revision!=predictionRevision)return;

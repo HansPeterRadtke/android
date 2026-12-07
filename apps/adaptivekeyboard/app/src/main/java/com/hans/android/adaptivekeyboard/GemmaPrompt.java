@@ -97,6 +97,25 @@ final class GemmaPrompt {
         }
         return new Request(prompt,completed,f,Collections.unmodifiableList(safe),Collections.unmodifiableList(words));
     }
+    /** Keep the model context independent of the unfinished word. The
+     * historical frequencies describe the completed context. All actual
+     * prefix-specific history, spellings and candidate constraints remain
+     * available to the decoder and are recalculated on every keypress.
+     * This is the compact stable-context variant verified by the benchmark.
+     */
+    static Request contextStableRequest(PredictionModel model,String before,TextContext tc,
+                                        List<Evidence> evidence,List<String> candidates){
+        Request actual=request(before,tc.prefix,evidence,candidates);
+        String completed=before.endsWith(tc.prefix)?
+            before.substring(0,before.length()-tc.prefix.length()):before;
+        String stableLanguage=LanguageContext.detect(completed+" ",model);
+        List<Evidence> stable=model.gemmaEvidence("",tc.previous,tc.beforePrevious,stableLanguage);
+        Request context=request(before,tc.prefix,stable,Collections.emptyList());
+        String prompt=context.prompt;
+        String start="Predict the next single word. Previously used candidate words and frequencies: ";
+        if(prompt.startsWith(start))prompt="Previously used words and frequencies: "+prompt.substring(start.length());
+        return new Request(prompt,actual.completed,actual.fragment,actual.evidence,actual.candidates);
+    }
     static boolean exact(String word,String prefix){return norm(word).startsWith(norm(prefix));}
     static boolean compatible(String word,String prefix){
         if(exact(word,prefix))return true;

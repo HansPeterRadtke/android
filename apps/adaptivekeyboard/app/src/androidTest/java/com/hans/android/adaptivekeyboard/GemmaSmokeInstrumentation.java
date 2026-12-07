@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.37.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.38.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||
                     !actual.endsWith(PredictionTimings.debugReport())||
                     !actual.contains("2,500,0,0,0,0,0,0,0,0,0,500,0,0,0,0"))
@@ -167,6 +167,55 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 activity.finish();
             });
             PredictionTimings.clear();
+        }
+    }
+    private void stableContextCheck(File model,StringBuilder report)throws Exception{
+        PredictionModel p=new PredictionModel();
+        String base="I checked the machine this morning. The previous installation is running normally, but I want to verify the newest build. Please open the ";
+        String[] words={"file","folder","settings","report","app","dashboard","project","repository","release"};
+        for(int i=0;i<words.length;i++){
+            int count=90-i*9;
+            p.restoreWord(words[i],count,0);
+            p.restorePair("the",words[i],count);
+            p.restoreTriple("open","the",words[i],count);
+        }
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Model not ready for context test");
+            e.optimization(2);
+            String previous=null;
+            int reused=0,steps=0;
+            for(String fragment:Arrays.asList("","r","re","rep","repo","rep","report","")){
+                String before=base+fragment;
+                TextContext tc=TextContext.fromBeforeCursor(before);
+                String lang=LanguageContext.detect(before,p);
+                List<GemmaPrompt.Evidence> history=p.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,lang);
+                List<String> candidates=Arrays.asList("repository","report","release","file","folder");
+                GemmaPrompt.Request original=GemmaPrompt.request(before,tc.prefix,history,candidates);
+                GemmaPrompt.Request request=GemmaPrompt.contextStableRequest(p,before,tc,history,candidates);
+                if(!request.candidates.equals(original.candidates))
+                    throw new AssertionError("Prefix-dependent candidates changed");
+                if(previous!=null&&!previous.equals(request.prompt))
+                    throw new AssertionError("Context changed while editing unfinished word");
+                long start=System.nanoTime();
+                List<GemmaPrompt.ScoredWord> raw=e.predict(model,request,6,6,Collections.emptyList(),()->true);
+                long elapsed=(System.nanoTime()-start)/1_000_000;
+                long[] m=e.metrics();
+                if(m[4]<=0||m[5]<=0)throw new AssertionError("Missing context metrics");
+                if(previous!=null){
+                    if(m[5]!=m[6])throw new AssertionError("Context was recalculated: "+m[6]+"/"+m[5]);
+                    reused++;
+                }
+                List<String> lower=GemmaPrompt.rankGenerated(Collections.emptyList(),raw,request,3);
+                for(String word:lower)if(!GemmaPrompt.compatible(word,fragment))
+                    throw new AssertionError("Invalid generated word");
+                report.append("Synthetic prefix ").append(fragment).append(": context ")
+                    .append(m[6]).append('/').append(m[5]).append(" tokens reused; ")
+                    .append(elapsed).append(" ms; ").append(lower).append('\n');
+                previous=request.prompt;steps++;
+            }
+            if(reused!=steps-1)throw new AssertionError("Incomplete context reuse");
+            report.append("PASS: complete context reuse on ").append(reused).append('/')
+                .append(steps-1).append(" successive edits; model-scored candidate rules retained.\n");
         }
     }
     @Override public void onStart(){
@@ -195,6 +244,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
             report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            if(args!=null&&"true".equals(args.getString("stable_context_only"))){
+                stableContextCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             String[][] cases={
                 {"I am thirsty, so I will drink a glass of ","","water"},
                 {"To tighten the loose screw, I need a screw","screw","screwdriver"},
