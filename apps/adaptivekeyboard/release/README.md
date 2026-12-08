@@ -1,7 +1,7 @@
 # Release artifacts
 
-Version 0.45.0: the signed upgrade APK is stored on Nitro in
-/data/var/keyboard-gemma-270m-test/releases/kontexttastatur-0.45.0-debug.apk.
+Version 0.46.0: the signed upgrade APK is stored on Nitro in
+/data/var/keyboard-gemma-270m-test/releases/kontexttastatur-0.46.0-debug.apk.
 The sibling SHA256SUMS identifies the exact tested package. The GGUF is NOT
 an APK asset. It is acquired and verified by the app. Historical release
 binaries are preserved in their original Android keyboard worktree and

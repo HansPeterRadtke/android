@@ -57,6 +57,8 @@ public final class SettingsActivity extends Activity {
         catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
         String report="KontextTastatur "+version+" – Leistungsdiagnose\n"+
             "Model: LFM2.5 230M QAD Q4_0\n"+
+            "Prediction policy: "+NeuralPredictionMode.fromStored(getSharedPreferences("keyboard_settings",0)
+                .getString(NeuralPredictionMode.PREFERENCE,"")).key+"\n"+
             "Android API: "+android.os.Build.VERSION.SDK_INT+"\n"+
             "CPU ABI: "+String.join(", ",android.os.Build.SUPPORTED_ABIS)+"\n"+
             "Available logical processors: "+Runtime.getRuntime().availableProcessors()+"\n"+
@@ -179,6 +181,30 @@ public final class SettingsActivity extends Activity {
             AdaptiveKeyboardService.refreshSettings();
         });
         layout.addView(neural);
+        label("LLM-Vorhersagemethode",16);
+        final Button predictionPolicy=new Button(this);
+        predictionPolicy.setAllCaps(false);
+        predictionPolicy.setText(NeuralPredictionMode.fromStored(getSharedPreferences("keyboard_settings",0)
+            .getString(NeuralPredictionMode.PREFERENCE,"")).label);
+        predictionPolicy.setOnClickListener(v->{
+            NeuralPredictionMode[] modes=NeuralPredictionMode.values();
+            String[] options=new String[modes.length];
+            for(int i=0;i<modes.length;i++)options[i]=modes[i].label;
+            int current=NeuralPredictionMode.fromStored(getSharedPreferences("keyboard_settings",0)
+                .getString(NeuralPredictionMode.PREFERENCE,"")).ordinal();
+            new AlertDialog.Builder(this).setTitle("LLM-Vorhersagemethode")
+                .setSingleChoiceItems(options,current,(dialog,which)->{
+                    NeuralPredictionMode chosen=modes[which];
+                    getSharedPreferences("keyboard_settings",0).edit()
+                        .putString(NeuralPredictionMode.PREFERENCE,chosen.key).apply();
+                    predictionPolicy.setText(chosen.label);
+                    PredictionTimings.clear();
+                    AdaptiveKeyboardService.refreshSettings();
+                    dialog.dismiss();
+                }).setNegativeButton("Abbrechen",null).show();
+        });
+        layout.addView(predictionPolicy,new LinearLayout.LayoutParams(-1,-2));
+        label("Klassisch ist der Standard. Original 0.40 stellt die frühere reine LLM-Wortvorhersage wieder her; gelernte Satzzeichen bleiben oben verfügbar. Die erweiterte Methode ist nur zum Vergleich vorhanden. Alle Lernstatistiken bleiben bei jedem Wechsel erhalten.",14);
         label("Lernverhalten",19);
         history=new LearningDatabase(this);
         learnedCount=new TextView(this);
@@ -186,7 +212,7 @@ public final class SettingsActivity extends Activity {
         learnedCount.setOnClickListener(v->refreshLearnedCount());
         layout.addView(learnedCount);
 
-        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Das LLM erhält zusätzlich passende, früher beobachtete Wortpaare und Dreierfolgen. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
+        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Die klassische Methode verwendet die frühere kompakte Statistik; zusätzliche Wortfolgen und Profil-Boni werden nur in der erweiterten Methode verwendet. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
         action("Privatmodus umschalten",() -> {
             boolean newValue=!getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("incognito",newValue).apply();

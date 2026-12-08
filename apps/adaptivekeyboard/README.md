@@ -1,6 +1,47 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.45.0 — broader personal vocabulary and observed style examples (December 8, 2026)
+## Current version 0.46.0 — reversible recovery of the earlier prediction policy (December 8, 2026)
+
+The owner's 0.45.0 reports show seriously incoherent English and German
+continuations despite a median displayed-prediction latency of 289 ms.
+The broader synthetic single-word benchmarks did not adequately measure
+continuous writing quality. This is a recovery release, not a claim that
+the small language model's coherence has been fixed.
+
+The default Classic policy restores the compact 0.40 context conditioning
+and model-score ranking without the later recalled phrase examples,
+global style examples, strong personal score bonuses or six-word header
+stabilization. The current model-scored punctuation capability is retained.
+An Original 0.40 word-only option also omits neural punctuation; the
+upper statistical row still offers learned punctuation. The complete 0.45
+extended policy remains explicitly selectable for comparison. The original
+option restores the earlier neural request/ranking policy, not the entire
+historical APK; the current statistical row, native runtime and database
+remain. Settings changes clear obsolete neural contexts and the timing
+sample window without altering learned records. The copied debug report
+identifies the active policy.
+
+The 117 earlier synthetic continuous selections did not identify a
+consistently better model or policy. The further 27 rollback sequences
+compared old word-only scoring, old scoring with symbols, and the
+pre-expansion natural phrase policy. All still showed occasional severe
+incoherence on the synthetic history containing repeatedly accepted
+generic and broken text. Therefore the rollback is offered as a reversible
+recovery based on the owner's earlier handset experience, not a proven
+quality improvement on the current learning database. The separate raw
+greedy diagnostic was blocked by resource admission and was not retried.
+The user's private handset history was not read, altered, or reset.
+
+All 254 JVM tests passed, including default and explicit recovery mode
+selection and preservation of classic request evidence. Android emulator
+installation, model checksum/reuse, durable learning, punctuation and
+diagnostic clipboard tests passed. The mode-switch UI and real handset
+coherence still require actual user verification. The existing model,
+schema 8 and all saved word, transition and punctuation records remain
+compatible; no model download is needed. Evidence:
+ /data/var/keyboard-gemma-270m-test/continuous-quality-20261208.
+
+## Version 0.45.0 — broader personal vocabulary and observed style examples (December 8, 2026)
 
 The owner's 0.44.0 handset reported 229 ms median latency. Generic
 model-generated prose remained a quality problem. The existing learning

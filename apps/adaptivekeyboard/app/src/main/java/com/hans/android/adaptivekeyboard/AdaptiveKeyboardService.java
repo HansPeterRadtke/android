@@ -87,6 +87,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     // The selected local model is acquired separately from the APK and remains CPU-local.
     private final GemmaEngine localEngine=new GemmaEngine();
     private final GemmaPrompt.Session promptSession=new GemmaPrompt.Session();
+    private volatile NeuralPredictionMode neuralMode=NeuralPredictionMode.CLASSIC;
     private LocalModelStore localModelStore;
     private Runnable localModelReady;
     private volatile long localModelEpoch;
@@ -172,6 +173,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         super.onCreate();active=this;
         PredictionTimings.clear();
         predictions=new PredictionModel();database=new LearningDatabase(this);
+        neuralMode=readNeuralMode();
         localModelStore=LocalModelStore.get(this);
         localModelReady=()->handler.post(()->{if(active==this)refreshSuggestions();});
         localModelStore.addReadyListener(localModelReady);
@@ -318,11 +320,12 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     public static void refreshSettings() {
         if(active!=null) {
             boolean next=active.getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
-            if(next!=active.privateMode){
+            NeuralPredictionMode nextMode=active.readNeuralMode();
+            if(next!=active.privateMode||nextMode!=active.neuralMode){
                 active.localModelEpoch++;active.promptSession.clear();active.predictions.clearPersonalContext();
                 active.neuralWorker.execute(active.localEngine::clear);
             }
-            active.privateMode=next;
+            active.privateMode=next;active.neuralMode=nextMode;
             if(active.localModelStore!=null&&active.neuralEnabled())active.localModelStore.ensure();
             if(!active.neuralEnabled()){
                 active.localModelEpoch++;active.promptSession.clear();
@@ -426,6 +429,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     }
     private boolean neuralEnabled() {
         return getSharedPreferences("keyboard_settings",0).getBoolean("neural_predictions",true);
+    }
+    private NeuralPredictionMode readNeuralMode(){
+        return NeuralPredictionMode.fromStored(getSharedPreferences("keyboard_settings",0)
+            .getString(NeuralPredictionMode.PREFERENCE,""));
     }
     private int dp(float v) {return (int)(getResources().getDisplayMetrics().density*v+0.5f);}
     private GradientDrawable background(int color) {
@@ -907,6 +914,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         // snapshot, just as they do after reading a remote app editor.
         final EditorSnapshot local=gifField==null?null:captureEditor(ic);
         final long snapshotEpoch=localModelEpoch;
+        final NeuralPredictionMode predictionMode=neuralMode;
         fastPredictWorker.execute(() -> {
             if(revision!=predictionRevision)return;
             long started=android.os.SystemClock.elapsedRealtimeNanos();
@@ -995,7 +1003,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             if(snapshot.selection || insideWord || revision!=predictionRevision)return;
             // Even six confirmed statistical choices cannot suppress the
             // independent LLM row. Preserve punctuation-run behavior.
-            if(!neuralEnabled())return;
+            if(!neuralEnabled()||(symbolPrefix&&!predictionMode.symbols()))return;
             final java.io.File localModelFile=localModelStore==null?null:localModelStore.file();
             final long epoch=snapshotEpoch;
             if(localModelFile==null||epoch!=localModelEpoch)return;
@@ -1007,15 +1015,23 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 spellings.addAll(promptModel.gemmaSpellingCandidates(context.prefix,
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
-            final GemmaPrompt.Request baseRequest=GemmaPrompt.naturalPersonalRequest(promptModel,before,context,history,spellings);
-            final Map<String,Double> authored=context.prefix.isEmpty()?
+            // The default restores the compact 0.40 conditioning and its
+            // original model-score ranking. The later global phrase examples,
+            // authored bonuses and broader vocabulary ranking are opt-in only.
+            final boolean extended=predictionMode.extended();
+            final GemmaPrompt.Request baseRequest=extended?
+                GemmaPrompt.naturalPersonalRequest(promptModel,before,context,history,spellings):
+                GemmaPrompt.contextStableRequest(promptModel,before,context,history,spellings);
+            final Map<String,Double> authored=extended&&context.prefix.isEmpty()?
                 promptModel.authoredPrior(context.prefix,context.previous,context.beforePrevious):
                 Collections.emptyMap();
             final String profileLanguage=LanguageContext.detect(before,promptModel);
-            final PredictionModel.BroaderHistory broader=promptModel.broaderHistory(
-                baseRequest.completed,baseRequest.fragment,profileLanguage);
-            final GemmaPrompt.Request freshRequest=GemmaPrompt.styleExamplesRequest(promptModel,baseRequest,profileLanguage);
-            final boolean useAuthored=!authored.isEmpty()||!broader.vocabulary.isEmpty();
+            final PredictionModel.BroaderHistory broader=extended?promptModel.broaderHistory(
+                baseRequest.completed,baseRequest.fragment,profileLanguage):
+                new PredictionModel.BroaderHistory(Collections.emptyMap(),Collections.emptyMap(),Collections.emptyList());
+            final GemmaPrompt.Request freshRequest=extended?
+                GemmaPrompt.styleExamplesRequest(promptModel,baseRequest,profileLanguage):baseRequest;
+            final boolean useAuthored=extended&&(!authored.isEmpty()||!broader.vocabulary.isEmpty());
             final long preparedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(revision!=predictionRevision)return;
@@ -1024,10 +1040,11 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                     neuralWorker.execute(() -> {
                         if(revision!=predictionRevision||!neuralEnabled()||epoch!=localModelEpoch)return;
                         long start=android.os.SystemClock.elapsedRealtimeNanos();
-                        final GemmaPrompt.Request stableRequest=promptSession.stabilize(
+                        GemmaPrompt.Request stable=extended?promptSession.stabilize(
                             promptModel,epoch,freshRequest,GemmaPrompt.PERSONAL_CONTEXT_WINDOW,
-                            ()->revision==predictionRevision&&epoch==localModelEpoch)
-                            .withSymbols(symbolPrefix?tokenPrefix:"",learnedMarks);
+                            ()->revision==predictionRevision&&epoch==localModelEpoch):freshRequest;
+                        final GemmaPrompt.Request stableRequest=predictionMode.symbols()?
+                            stable.withSymbols(symbolPrefix?tokenPrefix:"",learnedMarks):stable;
                         final GemmaPrompt.Request localModelRequest=useAuthored?
                             GemmaPrompt.broaderCandidates(promptModel,stableRequest,authored,broader,statistical):stableRequest;
                         java.util.function.BooleanSupplier current=()->revision==predictionRevision&&epoch==localModelEpoch;
@@ -1038,10 +1055,11 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                             localEngine.predictAuthored(localModelFile,localModelRequest,6,epoch,statistical,current):
                             localEngine.predict(localModelFile,localModelRequest,6,epoch,statistical,current);
                         if(!current.getAsBoolean())return;
-                        List<String> lower=GemmaPrompt.rankGenerated(statistical,generated,
+                        List<String> lower=extended?GemmaPrompt.rankGenerated(statistical,generated,
                             localModelRequest,SuggestionSlots.ROW_COUNT,GemmaPrompt.REPETITION_STRENGTH,
                             authored,GemmaPrompt.AUTHORED_STRENGTH,broader.vocabulary,broader.topics,
-                            GemmaPrompt.BROAD_PERSONAL_STRENGTH);
+                            GemmaPrompt.BROAD_PERSONAL_STRENGTH):GemmaPrompt.rankGenerated(
+                                statistical,generated,localModelRequest,SuggestionSlots.ROW_COUNT);
                         final long inferenceEnd=android.os.SystemClock.elapsedRealtimeNanos();
                         final long[] metrics=localEngine.metrics();
                         android.util.Log.i("KeyboardLocalModel","Prediction candidates="+generated.size()+
