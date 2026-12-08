@@ -1,6 +1,49 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.44.0 — distinguish authored and selected continuations (December 8, 2026)
+## Current version 0.45.0 — broader personal vocabulary and observed style examples (December 8, 2026)
+
+The owner's 0.44.0 handset reported 229 ms median latency. Generic
+model-generated prose remained a quality problem. The existing learning
+statistics reported 1991 manually typed uses and 3844 selected uses;
+only one new pair target and no new triple targets were independently typed.
+
+The new policy builds a bounded numeric vocabulary prior from all known
+independently typed word counts, not only exact matching transitions.
+It retrieves related learned vocabulary through existing pairs in both
+directions and existing triples, with relevance to the recent context.
+Up to three recorded short sequences provide style examples, selected
+using independent lexical evidence and available source counters. These
+are observed triples, not reconstructed historical messages or proof
+that each entire legacy sequence was manually authored.
+
+A broader-history shortlist may replace one fixed model-scored candidate
+in addition to the prior authored candidate policy. All lower-row words
+remain genuinely model-scored. The broader prior is capped and applies
+only within a seven-log-probability gap from the strongest eligible
+model word. Explicit prefixes remain constrained. Punctuation, upper-row
+statistics, stored selected words, schema 8 and the model are preserved.
+The context-session metadata distinguishes general style examples from
+genuine topical retrieval, retaining the existing six-word cache policy.
+
+Synthetic comparisons: 54 broader legacy-history cases improved from
+32 to 45 combined target hits, with 14 gains and one loss; 32 source
+conflict cases improved from 19 to 32; 46 prior personalized cases from
+39 to 42; 227 original cases retained 169 hits; 73 opening cases retained
+68 hits. No established regression target was lost. Host cold inference
+median on the 54 broader cases rose from 154.9 to 202.8 ms, so the added
+examples may cost more context computation. These synthetic fixtures
+do not establish the owner's actual style accuracy.
+
+All 251 JVM tests passed. Android emulator instrumentation verified
+seven selected difficult cases (0/7 to 7/7 neural target hits), durable
+learning, database migration, punctuation and diagnostic clipboard.
+The seven cases were selected from the benchmark, not an independent
+holdout sample. Diagnostic output now includes the numbers of distinct
+independently typed and selected-only words. Actual handset quality and
+latency for this release are not yet measured. Evidence:
+ /data/var/keyboard-gemma-270m-test/broad-personal-statistics-20261208.
+
+## Version 0.44.0 — distinguish authored and selected continuations (December 8, 2026)
 
 The owner's 0.43.0 handset reported 256 ms median latency. Generic
 model-generated prose remained a quality problem. The existing learning

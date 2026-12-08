@@ -326,16 +326,22 @@ public final class LearningDatabase extends SQLiteOpenHelper {
     static final class LearningStats {
         final long words,confirmed,manual,selected,pairs,triples,symbolPairs,symbolUses,uniqueSymbols;
         final long[] pairSources,tripleSources;
+        final long independentlyTypedVocabulary,selectedOnlyVocabulary;
         LearningStats(long words,long confirmed,long manual,long selected,long pairs,long triples,
-                      long symbolPairs,long symbolUses,long uniqueSymbols,long[] pairSources,long[] tripleSources){
+                      long symbolPairs,long symbolUses,long uniqueSymbols,long[] pairSources,long[] tripleSources,
+                      long independentlyTypedVocabulary,long selectedOnlyVocabulary){
             this.words=words;this.confirmed=confirmed;this.manual=manual;this.selected=selected;
             this.pairs=pairs;this.triples=triples;this.symbolPairs=symbolPairs;
             this.symbolUses=symbolUses;this.uniqueSymbols=uniqueSymbols;
             this.pairSources=pairSources.clone();this.tripleSources=tripleSources.clone();
+            this.independentlyTypedVocabulary=independentlyTypedVocabulary;
+            this.selectedOnlyVocabulary=selectedOnlyVocabulary;
         }
         String report(){
             return "Saved unique words: "+words+"\nConfirmed word uses: "+confirmed+
                 "\nManually typed uses: "+manual+"\nSelected suggestion uses: "+selected+
+                "\nDistinct independently typed words: "+independentlyTypedVocabulary+
+                "\nDistinct selected-only words: "+selectedOnlyVocabulary+
                 "\nSaved word pairs: "+pairs+"\nSaved word triples: "+triples+
                 "\nPair target uses (typed / selected / older unknown): "+pairSources[0]+" / "+pairSources[1]+" / "+pairSources[2]+
                 "\nTriple target uses (typed / selected / older unknown): "+tripleSources[0]+" / "+tripleSources[1]+" / "+tripleSources[2]+
@@ -357,7 +363,10 @@ public final class LearningDatabase extends SQLiteOpenHelper {
                 "SELECT count(*),coalesce(sum(max(typed,selected)),0),"+
                 "coalesce(sum(max(0,typed-selected)),0),coalesce(sum(selected),0),"+
                 "(SELECT count(*) FROM pairs WHERE cnt>0),"+
-                "(SELECT count(*) FROM triples WHERE cnt>0) FROM words WHERE typed>0 OR selected>0",null)){
+                "(SELECT count(*) FROM triples WHERE cnt>0),"+
+                "coalesce(sum(CASE WHEN typed>selected THEN 1 ELSE 0 END),0),"+
+                "coalesce(sum(CASE WHEN selected>0 AND typed<=selected THEN 1 ELSE 0 END),0) "+
+                "FROM words WHERE typed>0 OR selected>0",null)){
                 if(c.moveToFirst()){
                     long symbolPairs=0,symbolUses=0;
                     java.util.Set<String> symbols=new java.util.HashSet<>();
@@ -371,7 +380,8 @@ public final class LearningDatabase extends SQLiteOpenHelper {
                     }
                     stats=new LearningStats(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),
                         c.getLong(4),c.getLong(5),symbolPairs,symbolUses,symbols.size(),
-                        sourceTotals(getReadableDatabase(),"pairs"),sourceTotals(getReadableDatabase(),"triples"));
+                        sourceTotals(getReadableDatabase(),"pairs"),sourceTotals(getReadableDatabase(),"triples"),
+                        c.getLong(6),c.getLong(7));
                 }
             }catch(RuntimeException error){
                 android.util.Log.e("KontextTastatur","Learning statistics unavailable",error);

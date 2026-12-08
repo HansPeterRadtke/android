@@ -30,13 +30,21 @@ final class GemmaPrompt {
         final boolean allowSymbols;
         final String symbolPrefix;
         final List<String> symbolCandidates;
+        final boolean topicalExamples;
         Request(String p,String c,String f,List<Evidence> e,List<String> words){
             this(p,c,f,e,words,false,"",Collections.emptyList());
         }
         Request(String p,String c,String f,List<Evidence> e,List<String> words,
                 boolean allowSymbols,String symbolPrefix,List<String> marks){
+            this(p,c,f,e,words,allowSymbols,symbolPrefix,marks,
+                p.endsWith(c)&&(p.startsWith("Previously used phrases: ")||
+                    p.substring(0,p.length()-c.length()).contains("\n\n")));
+        }
+        Request(String p,String c,String f,List<Evidence> e,List<String> words,
+                boolean allowSymbols,String symbolPrefix,List<String> marks,boolean topicalExamples){
             prompt=p;completed=c;fragment=f;evidence=e;candidates=words;
             this.allowSymbols=allowSymbols;this.symbolPrefix=symbolPrefix;this.symbolCandidates=marks;
+            this.topicalExamples=topicalExamples;
         }
         Request withSymbols(String prefix,List<String> marks){
             if(!fragment.isEmpty()||completed.isEmpty())return this;
@@ -47,7 +55,7 @@ final class GemmaPrompt {
                 if(TokenHistory.isSymbol(mark)&&mark.startsWith(symbol)&&!mark.equals(symbol)&&!safe.contains(mark))
                     safe.add(mark);
             }
-            return new Request(prompt,completed,fragment,evidence,candidates,true,symbol,Collections.unmodifiableList(safe));
+            return new Request(prompt,completed,fragment,evidence,candidates,true,symbol,Collections.unmodifiableList(safe),topicalExamples);
         }
     }
     private static String norm(String s){return TextContext.normalize(Normalizer.normalize(s,Normalizer.Form.NFC));}
@@ -199,6 +207,7 @@ final class GemmaPrompt {
     static final int PERSONAL_CONTEXT_WINDOW=6;
     static final double REPETITION_STRENGTH=1.0;
     static final double AUTHORED_STRENGTH=1.4;
+    static final double BROAD_PERSONAL_STRENGTH=.8;
     static final class Session {
         private PredictionModel owner;
         private long epoch=Long.MIN_VALUE;
@@ -220,7 +229,7 @@ final class GemmaPrompt {
             String h=fresh.prompt.endsWith(completed)?
                 fresh.prompt.substring(0,fresh.prompt.length()-completed.length()):null;
             int words=wordCount(completed);
-            boolean hasTopic=h!=null&&(h.startsWith("Previously used phrases: ")||h.contains("\n\n"));
+            boolean hasTopic=h!=null&&fresh.topicalExamples;
             boolean extendsText=completed.equals(previous)||
                 (!previous.isEmpty()&&completed.startsWith(previous+" "));
             boolean newSentence=GrammarTokens.lastSentenceStart(completed)!=GrammarTokens.lastSentenceStart(previous);
@@ -232,7 +241,8 @@ final class GemmaPrompt {
             }
             previous=completed;
             if(h==null)return fresh;
-            return new Request(header+completed,completed,fresh.fragment,fresh.evidence,fresh.candidates);
+            return new Request(header+completed,completed,fresh.fragment,fresh.evidence,fresh.candidates,
+                fresh.allowSymbols,fresh.symbolPrefix,fresh.symbolCandidates,topical);
         }
         private static int wordCount(String text){
             int n=0;for(GrammarTokens.Token t:GrammarTokens.tokenize(text))if(t.word)n++;
@@ -249,6 +259,7 @@ final class GemmaPrompt {
         "haben","hatte","wird","werden","wurde","würde","kann","können","soll","sollen",
         "muss","müssen","oder","mehr","sehr","nach","über","unter","beim","durch","damit",
         "hier","dort","weil","welche","welcher","unser","unsere","euch","ihnen","wieder");
+    static boolean commonRepetitionWord(String word){return COMMON_REPETITION_WORDS.contains(word);}
     /** A soft model-score adjustment, never an unscored statistical
      * fallback. Repeated content words and repeated sequences are
      * discouraged only for untyped next-word proposals. */
@@ -317,7 +328,45 @@ final class GemmaPrompt {
         }
         for(String w:r.candidates)if(words.size()<MAX_CANDIDATES)words.putIfAbsent(norm(w),w);
         return new Request(r.prompt,r.completed,r.fragment,r.evidence,
-            Collections.unmodifiableList(new ArrayList<>(words.values())),r.allowSymbols,r.symbolPrefix,r.symbolCandidates);
+            Collections.unmodifiableList(new ArrayList<>(words.values())),r.allowSymbols,r.symbolPrefix,r.symbolCandidates,r.topicalExamples);
+    }
+    /** Keep the existing source-aware shortlist first. Broader retrieval
+     * may reserve one additional fixed path for a related learned word or
+     * an independently used exact completion. Never exceed the native
+     * four-fixed-path budget or insert an unscored result. */
+    static Request broaderCandidates(PredictionModel model,Request r,Map<String,Double> authored,
+                                     PredictionModel.BroaderHistory broader,List<String> upper){
+        Set<String> excluded=new HashSet<>();
+        for(String w:upper)excluded.add(norm(w));
+        LinkedHashMap<String,String> words=new LinkedHashMap<>();
+        if(r.fragment.isEmpty())for(String key:authored.keySet()){
+            if(words.size()>=2)break;
+            String word=model.observedSurface(key);
+            if(!excluded.contains(key)&&PersonalNextWords.valid(word)&&compatible(word,r.fragment))
+                words.putIfAbsent(key,word);
+        }
+        int limit=words.size()+1;
+        for(String word:broader.candidates){
+            if(words.size()>=limit)break;
+            String key=norm(word);
+            if(!excluded.contains(key)&&PersonalNextWords.valid(word)&&exact(word,r.fragment))
+                words.putIfAbsent(key,word);
+        }
+        for(String w:r.candidates)if(words.size()<MAX_CANDIDATES)words.putIfAbsent(norm(w),w);
+        return new Request(r.prompt,r.completed,r.fragment,r.evidence,
+            Collections.unmodifiableList(new ArrayList<>(words.values())),r.allowSymbols,r.symbolPrefix,r.symbolCandidates,r.topicalExamples);
+    }
+    /** Natural snippets are observed sequences, not prose about personal
+     * statistics. Keep the actual current text last. */
+    static Request styleExamplesRequest(PredictionModel model,Request r,String language){
+        List<String> examples=model.styleExamples(language);
+        if(examples.isEmpty())return r;
+        StringBuilder p=new StringBuilder();
+        for(String sample:examples)p.append(sample).append(".\n");
+        p.append("\n");
+        p.append(r.prompt);
+        return new Request(p.toString(),r.completed,r.fragment,r.evidence,r.candidates,
+            r.allowSymbols,r.symbolPrefix,r.symbolCandidates,r.topicalExamples);
     }
     static boolean exact(String word,String prefix){return norm(word).startsWith(norm(prefix));}
     static boolean compatible(String word,String prefix){
@@ -355,10 +404,22 @@ final class GemmaPrompt {
     static List<String> rankGenerated(List<String> statistics,List<ScoredWord> generated,
                                       Request request,int limit,double repetitionStrength,
                                       Map<String,Double> authoredPrior,double priorStrength){
+        return rankGenerated(statistics,generated,request,limit,repetitionStrength,authoredPrior,
+            priorStrength,Collections.emptyMap(),Collections.emptyMap(),0);
+    }
+    static List<String> rankGenerated(List<String> statistics,List<ScoredWord> generated,
+                                      Request request,int limit,double repetitionStrength,
+                                      Map<String,Double> authoredPrior,double priorStrength,
+                                      Map<String,Double> vocabulary,Map<String,Double> topics,double broadStrength){
         Set<String> excluded=new HashSet<>();
         for(String word:statistics)excluded.add(norm(word));
         Map<String,Double> scores=new HashMap<>();
         Map<String,String> forms=new HashMap<>();
+        double bestModel=Double.NEGATIVE_INFINITY;
+        for(ScoredWord w:generated)
+            if(PersonalNextWords.valid(w.word)&&compatible(w.word,request.fragment)&&
+                !excluded.contains(norm(w.word))&&Double.isFinite(w.logProbability))
+                bestModel=Math.max(bestModel,w.logProbability);
         TextContext completed=TextContext.fromBeforeCursor(request.completed+" ");
         String repeated=request.fragment.isEmpty()&&norm(completed.previous).equals(norm(completed.beforePrevious))?
             norm(completed.previous):"";
@@ -384,6 +445,14 @@ final class GemmaPrompt {
             if(repetitionStrength>0)score-=repetitionStrength*repetitionPenalty(request,w.word);
             if(request.fragment.isEmpty()&&priorStrength>0)
                 score+=priorStrength*authoredPrior.getOrDefault(key,0.0);
+            // Personal usage adjusts the real model score, but do not
+            // promote a wildly implausible unrelated word. Exact typed
+            // completions keep their existing spelling rules.
+            if(broadStrength>0&&w.logProbability>=bestModel-7.0){
+                double bonus=vocabulary.getOrDefault(key,0.0)+topics.getOrDefault(key,0.0);
+                if(!request.fragment.isEmpty()&&!exact(w.word,request.fragment))bonus=0;
+                score+=broadStrength*Math.min(3.8,bonus);
+            }
             if(!scores.containsKey(key)||scores.get(key)<score){scores.put(key,score);forms.put(key,w.word);}
         }
         List<String> ranked=new ArrayList<>(scores.keySet());

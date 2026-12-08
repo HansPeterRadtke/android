@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.44.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.45.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||
                     !actual.contains("Saved unique words:")||!actual.contains("Selected suggestion uses:")||
                     !actual.contains("Saved distinct symbol runs:")||!actual.contains("Confirmed symbol uses:")||
@@ -329,6 +329,8 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             LearningDatabase.LearningStats stats=value.get();
             if(stats==null||stats.words!=3||stats.confirmed!=6||stats.manual!=4||stats.selected!=2||stats.pairs!=3||stats.triples!=1)
                 throw new AssertionError("Incorrect durable learning counters");
+            if(stats.independentlyTypedVocabulary!=2||stats.selectedOnlyVocabulary!=1)
+                throw new AssertionError("Incorrect distinct source vocabulary counts");
             if(stats.symbolPairs!=2||stats.symbolUses!=3||stats.uniqueSymbols!=2)
                 throw new AssertionError("Incorrect durable punctuation counters");
             TokenHistory restoredSymbols=new TokenHistory();
@@ -589,6 +591,100 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
         }
         report.append("PASS: prior affects actual model-scored candidate ranking, with independent statistical row.\n");
     }
+    private void broaderHistoryCheck(File model,StringBuilder report)throws Exception{
+        PredictionModel p=new PredictionModel();
+        CommonLexiconCase.seed(p);
+        BaselineNgrams ngrams=new BaselineNgrams();
+        PhraseTable english;
+        SentenceAssociations semantics;
+        android.content.res.AssetManager assets=getTargetContext().getAssets();
+        for(String lang:Arrays.asList("de","en")){
+            JSONArray vocab;
+            try(InputStream in=assets.open(lang+"_lexicon.json")){
+                vocab=new JSONObject(new String(in.readAllBytes(),StandardCharsets.UTF_8)).getJSONArray("words");
+            }
+            for(int i=0;i<vocab.length();i++)p.addBaseWord(vocab.getString(i),i,lang);
+            try(InputStream in=assets.open(lang+"_next_words.ngram")){ngrams.load(in,lang);}
+        }
+        try(InputStream in=assets.open("en_phrase_pairs.ngram")){english=new PhraseTable(in,"en");}
+        try(InputStream in=assets.open("en_sentence_assoc.scx")){semantics=new SentenceAssociations(in);}
+        p.setBaselineNgrams(ngrams);p.prepareForUse();
+        JSONArray cases;
+        try(InputStream in=getContext().getAssets().open("broader_history_cases.json")){
+            cases=new JSONArray(new String(in.readAllBytes(),StandardCharsets.UTF_8));
+        }
+        int baseHits=0,broadHits=0;
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Model not ready");
+            for(int n=0;n<cases.length();n++){
+                JSONObject c=cases.getJSONObject(n);
+                p.clearLearningData();
+                // Recreate old inclusive counts with known lexical source
+                // counts but unknown individual pair/triple provenance.
+                Map<String,int[]> counts=new LinkedHashMap<>();
+                Map<String,Integer> pairs=new LinkedHashMap<>(),triples=new LinkedHashMap<>();
+                for(int source=0;source<2;source++){
+                    JSONArray texts=c.getJSONArray(source==0?"manual":"selected");
+                    for(int i=0;i<(source==0?3:6);i++)for(String text:words(texts)){
+                        String a="<bos>",b="";
+                        for(GrammarTokens.Token t:GrammarTokens.tokenize(text)){
+                            if(!t.word){
+                                if(t.text.matches("[.!?]+")){a="<bos>";b="";}
+                                continue;
+                            }
+                            if(!PersonalNextWords.valid(t.text))continue;
+                            String word=TextContext.normalize(t.text);
+                            int[] ct=counts.computeIfAbsent(word,k->new int[2]);
+                            ct[0]++;if(source==1)ct[1]++;
+                            pairs.merge(a+"\u0001"+word,1,Integer::sum);
+                            if(!b.isEmpty()&&!a.equals("<bos>"))triples.merge(b+"\u0001"+a+"\u0001"+word,1,Integer::sum);
+                            b=a.equals("<bos>")?"":a;a=word;
+                        }
+                    }
+                }
+                for(Map.Entry<String,int[]> x:counts.entrySet())p.restoreWord(x.getKey(),x.getValue()[0],x.getValue()[1]);
+                for(Map.Entry<String,Integer> x:pairs.entrySet()){
+                    String[] k=x.getKey().split("\u0001",-1);p.restorePair(k[0],k[1],x.getValue());
+                }
+                for(Map.Entry<String,Integer> x:triples.entrySet()){
+                    String[] k=x.getKey().split("\u0001",-1);p.restoreTriple(k[0],k[1],k[2],x.getValue());
+                }
+                String before=c.getString("before");
+                TextContext tc=TextContext.fromBeforeCursor(before);
+                String language=LanguageContext.detect(before,p);
+                List<String> ranked=SuggestionMixer.merge(p.predictPersonal(tc.prefix,tc.previous,tc.beforePrevious,language,6),
+                    p.predict(tc.prefix,tc.previous,tc.beforePrevious,
+                        semantics.scoreCandidates(before,english.nextWordCandidates(before,24),true),language,6),6,tc.prefix);
+                List<String> upper=SuggestionSlots.upper(ranked);
+                List<GemmaPrompt.Evidence> evidence=p.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,language);
+                GemmaPrompt.Request base=GemmaPrompt.naturalPersonalRequest(p,before,tc,evidence,ranked)
+                    .withSymbols("",Collections.emptyList());
+                Map<String,Double> prior=p.authoredPrior(tc.prefix,tc.previous,tc.beforePrevious);
+                GemmaPrompt.Request normal=GemmaPrompt.authoredCandidates(p,base,prior,upper);
+                e.clear();
+                List<GemmaPrompt.ScoredWord> raw=prior.isEmpty()?e.predict(model,normal,6,45,upper,()->true):
+                    e.predictAuthored(model,normal,6,45,upper,()->true);
+                List<String> lower=GemmaPrompt.rankGenerated(upper,raw,normal,3,1,prior,1.4);
+                PredictionModel.BroaderHistory broad=p.broaderHistory(base.completed,base.fragment,language);
+                GemmaPrompt.Request q=GemmaPrompt.styleExamplesRequest(p,
+                    GemmaPrompt.broaderCandidates(p,base,prior,broad,upper),language);
+                e.clear();
+                List<GemmaPrompt.ScoredWord> ar=e.predictAuthored(model,q,6,45,upper,()->true);
+                List<String> improved=GemmaPrompt.rankGenerated(upper,ar,q,3,1,prior,1.4,broad.vocabulary,broad.topics,
+                    GemmaPrompt.BROAD_PERSONAL_STRENGTH);
+                Set<String> targets=new HashSet<>();
+                for(String t:words(c.getJSONArray("targets")))targets.add(TextContext.normalize(t));
+                boolean a=lower.stream().anyMatch(v->targets.contains(TextContext.normalize(v)));
+                boolean b=improved.stream().anyMatch(v->targets.contains(TextContext.normalize(v)));
+                if(a)baseHits++;if(b)broadHits++;
+                if(improved.stream().anyMatch(upper::contains))throw new AssertionError("Duplicated statistical suggestion");
+                report.append("Fixture ").append(n).append(": ").append(lower).append(" -> ").append(improved).append('\n');
+            }
+        }
+        if(broadHits<=baseHits||broadHits<5)throw new AssertionError("Broader personal history failed: "+baseHits+" -> "+broadHits);
+        report.append("PASS: real Android model with broader legacy vocabulary and observed examples: ")
+            .append(baseHits).append('/').append(cases.length()).append(" -> ").append(broadHits).append('/').append(cases.length()).append('\n');
+    }
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
@@ -623,6 +719,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
             report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            if(args!=null&&"true".equals(args.getString("broader_history_only"))){
+                broaderHistoryCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("authored_inference_only"))){
                 authoredInferenceCheck(model,report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;

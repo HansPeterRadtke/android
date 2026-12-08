@@ -62,11 +62,16 @@ public final class PredictionModel {
     private final Map<String,List<String>> commonPrefixCache=new HashMap<>();
     private static final int SHORTLIST_SIZE=160;
     private final Map<String,Set<String>> nextByPrevious=new HashMap<>();
+    private final Map<String,Set<String>> previousByNext=new HashMap<>();
+    private final Map<String,Map<String,Double>> vocabularyBiasCache=new HashMap<>();
+    private final Map<String,List<String>> styleExampleCache=new HashMap<>();
+
     private String personalPhraseContext=null;
     private List<PersonalPhrase> personalPhraseCache=Collections.emptyList();
     synchronized void clearPersonalContext(){invalidatePersonalPhrases();}
     private void invalidatePersonalPhrases(){
         personalPhraseContext=null;personalPhraseCache=Collections.emptyList();
+        vocabularyBiasCache.clear();styleExampleCache.clear();
     }
     static final class PersonalPhrase {
         final String text;
@@ -126,6 +131,7 @@ public final class PredictionModel {
         }
         if(r<w.baseRank){
             commonPrefixCache.clear();
+            vocabularyBiasCache.clear();styleExampleCache.clear();
             w.baseRank=r;
             w.lexicalSurface=value; // canonical noun/name case, not last sentence case
             if(w.typed==0&&w.selected==0)w.surface=value;
@@ -173,6 +179,7 @@ public final class PredictionModel {
     private void rememberNext(String a,String b,String word) {
         if(a.isEmpty())return;
         nextByPrevious.computeIfAbsent(a,k->new HashSet<>()).add(word);
+        previousByNext.computeIfAbsent(word,k->new HashSet<>()).add(a);
         if(!b.isEmpty())nextByTwoPrevious.computeIfAbsent(key(b,a),k->new HashSet<>()).add(word);
     }
     private void updateChoices(String b,String a,String prefix,String word,int delta,long timestamp) {
@@ -217,6 +224,8 @@ public final class PredictionModel {
             if(get(pairs,key(e.previous,e.word))==0) {
                 Set<String> after=nextByPrevious.get(e.previous);
                 if(after!=null)after.remove(e.word);
+                Set<String> earlier=previousByNext.get(e.word);
+                if(earlier!=null){earlier.remove(e.previous);if(earlier.isEmpty())previousByNext.remove(e.word);}
             }
         }
         if(!e.beforePrevious.isEmpty()&&!e.previous.isEmpty()) {
@@ -320,6 +329,152 @@ public final class PredictionModel {
         }
         return Collections.unmodifiableMap(out);
     }
+    /** A local numeric profile of all independently typed learned words.
+     * Counts are used as a bounded model-score prior, not as prose in the
+     * model's input. Selected-only words are still learned and available
+     * through the ordinary candidate/context pipeline. */
+    synchronized Map<String,Double> vocabularyBias(String language){
+        Map<String,Double> old=vocabularyBiasCache.get(language);
+        if(old!=null)return old;
+        Map<String,Double> result=new HashMap<>();
+        for(String word:learnedKeys){
+            Word w=words.get(word);
+            if(w==null)continue;
+            int manual=Math.max(0,w.typed-w.selected);
+            if(manual==0||!PersonalNextWords.valid(w.surface))continue;
+            double independentShare=manual/(double)Math.max(1,w.typed);
+            double bias=Math.min(3.0,.95*Math.log1p(manual)*(.65+.35*independentShare));
+            if(w.baseRank<180)bias*=.7;
+            double lang=signal(word);
+            if(("en".equals(language)&&lang<-.5)||("de".equals(language)&&lang>.5))bias*=.25;
+            if(bias>.02)result.put(word,bias);
+        }
+        Map<String,Double> snapshot=Collections.unmodifiableMap(result);
+        vocabularyBiasCache.put(language,snapshot);
+        return snapshot;
+    }
+    static final class BroaderHistory {
+        final Map<String,Double> vocabulary,topics;
+        final List<String> candidates;
+        BroaderHistory(Map<String,Double> vocabulary,Map<String,Double> topics,List<String> candidates){
+            this.vocabulary=vocabulary;this.topics=topics;this.candidates=candidates;
+        }
+    }
+    /** Retrieve candidate words related by real observed pairs and triples
+     * to recent meaningful words. Do not invent historical sentences or
+     * pretend that a whole legacy transition was manually typed. */
+    synchronized BroaderHistory broaderHistory(String completed,String fragment,String language){
+        Map<String,Double> vocab=vocabularyBias(language);
+        if(vocab.isEmpty())return new BroaderHistory(vocab,Collections.emptyMap(),Collections.emptyList());
+        List<String> context=new ArrayList<>();
+        for(GrammarTokens.Token t:GrammarTokens.tokenize(completed))if(t.word)context.add(norm(t.text));
+        Set<String> existing=new HashSet<>(context),anchors=new HashSet<>();
+        Map<String,Double> related=new HashMap<>();
+        for(int i=context.size()-1;i>=Math.max(0,context.size()-18)&&anchors.size()<6;i--){
+            String anchor=context.get(i);Word source=words.get(anchor);
+            if(source==null||anchor.length()<4||source.baseRank<180||
+               GemmaPrompt.commonRepetitionWord(anchor)||!anchors.add(anchor))continue;
+            double distance=1.0/(1+.08*(context.size()-1-i));
+            List<String> next=topTopicNeighbors(anchor,nextByPrevious.getOrDefault(anchor,Collections.emptySet()),false,12);
+            for(String second:next){
+                int pair=get(pairs,key(anchor,second));
+                addTopic(related,vocab,existing,second,pair,distance);
+                Set<String> tails=nextByTwoPrevious.getOrDefault(key(anchor,second),Collections.emptySet());
+                for(String tail:tails)addTopic(related,vocab,existing,tail,
+                    get(triples,key(anchor,second,tail)),distance*.9);
+            }
+            for(String earlier:topTopicNeighbors(anchor,previousByNext.getOrDefault(anchor,Collections.emptySet()),true,12))
+                addTopic(related,vocab,existing,earlier,get(pairs,key(earlier,anchor)),distance*.8);
+        }
+        // A typed exact prefix supplies stronger evidence than any topical
+        // guess. All candidates still need native model scores.
+        Map<String,Double> candidateScores=new HashMap<>();
+        String f=norm(fragment);
+        for(Map.Entry<String,Double> item:related.entrySet()){
+            String word=item.getKey();
+            if(f.isEmpty()||word.startsWith(f))
+                candidateScores.put(word,item.getValue()+vocab.getOrDefault(word,0.0));
+        }
+        if(!f.isEmpty())for(String word:learnedKeys.tailSet(f,true)){
+            if(!word.startsWith(f))break;
+            if(vocab.containsKey(word))candidateScores.merge(word,vocab.get(word),Math::max);
+        }
+        List<String> ordered=new ArrayList<>(candidateScores.keySet());
+        ordered.sort((x,y)->{int c=Double.compare(candidateScores.get(y),candidateScores.get(x));return c!=0?c:x.compareTo(y);});
+        if(ordered.size()>8)ordered=new ArrayList<>(ordered.subList(0,8));
+        List<String> surfaces=new ArrayList<>();
+        for(String word:ordered)surfaces.add(observedSurface(word));
+        return new BroaderHistory(vocab,Collections.unmodifiableMap(related),Collections.unmodifiableList(surfaces));
+    }
+    private List<String> topTopicNeighbors(String anchor,Set<String> values,boolean reverse,int limit){
+        java.util.Comparator<String> bestFirst=(a,b)->{
+            int ca=get(pairs,reverse?key(a,anchor):key(anchor,a));
+            int cb=get(pairs,reverse?key(b,anchor):key(anchor,b));
+            int c=Integer.compare(cb,ca);return c!=0?c:a.compareTo(b);
+        };
+        java.util.PriorityQueue<String> heap=new java.util.PriorityQueue<>(limit,bestFirst.reversed());
+        for(String word:values){
+            int count=get(pairs,reverse?key(word,anchor):key(anchor,word));
+            if(count<=0)continue;
+            if(heap.size()<limit)heap.add(word);
+            else if(bestFirst.compare(word,heap.peek())<0){heap.poll();heap.add(word);}
+        }
+        List<String> out=new ArrayList<>(heap);out.sort(bestFirst);return out;
+    }
+    private void addTopic(Map<String,Double> related,Map<String,Double> vocab,Set<String> context,
+                          String word,int count,double distance){
+        Word w=words.get(word);
+        if(count<=0||word.length()<4||context.contains(word)||w==null||w.baseRank<180||
+            GemmaPrompt.commonRepetitionWord(word)||!vocab.containsKey(word))return;
+        double bias=Math.min(2.0,.8*Math.log1p(count))*distance;
+        related.merge(word,bias,Math::max);
+    }
+    /** Genuine recorded short sequences used as style examples, selected
+     * using independent word-use evidence and, where available, the
+     * actual target source. No joining of unrelated pairs into phrases. */
+    synchronized List<String> styleExamples(String language){
+        List<String> old=styleExampleCache.get(language);
+        if(old!=null)return old;
+        Map<String,Double> vocab=vocabularyBias(language);
+        List<PersonalPhrase> found=new ArrayList<>();
+        for(Map.Entry<String,Integer> e:triples.entrySet()){
+            String[] parts=e.getKey().split("\u0001",-1);
+            if(parts.length!=3||e.getValue()<2)continue;
+            List<String> forms=new ArrayList<>();
+            double score=0,lang=0;boolean distinctive=false,valid=true;
+            for(String word:parts){
+                Word w=words.get(word);
+                if(w==null||!vocab.containsKey(word)||!PersonalNextWords.valid(w.surface)||
+                    w.surface.length()>32){valid=false;break;}
+                forms.add(w.surface);
+                score+=vocab.get(word);
+                lang+=signal(word);
+                if(word.length()>=4&&w.baseRank>=180&&!GemmaPrompt.commonRepetitionWord(word))distinctive=true;
+            }
+            if(!valid||!distinctive||new HashSet<>(forms).size()<2)continue;
+            if(("en".equals(language)&&lang<-.5)||("de".equals(language)&&lang>.5))continue;
+            String k=e.getKey();
+            double typed=get(manualTriples,k),selected=get(selectedTriples,k);
+            score+=.7*Math.log1p(e.getValue())+1.4*Math.log1p(typed)-.35*Math.log1p(selected);
+            if(get(pairs,key(SENTENCE_START,parts[0]))>0)score+=.6;
+            found.add(new PersonalPhrase(forms,e.getValue(),score));
+        }
+        found.sort((a,b)->{int c=Double.compare(b.score,a.score);return c!=0?c:a.text.compareTo(b.text);});
+        List<String> result=new ArrayList<>();
+        Set<String> used=new HashSet<>();
+        int length=0;
+        for(PersonalPhrase p:found){
+            String key=norm(p.words.get(0));
+            if(!used.add(key))continue;
+            if(length+p.text.length()+2>120)continue;
+            result.add(p.text);length+=p.text.length()+2;
+            if(result.size()>=3)break;
+        }
+        List<String> snapshot=Collections.unmodifiableList(result);
+        styleExampleCache.put(language,snapshot);
+        return snapshot;
+    }
+
     synchronized String observedSurface(String word){
         Word w=words.get(norm(word));
         return w==null||w.surface==null?word:w.surface;
@@ -367,7 +522,7 @@ public final class PredictionModel {
         }
         learnedKeys.clear();pairs.clear();triples.clear();manualPairs.clear();manualTriples.clear();selectedPairs.clear();selectedTriples.clear();pairWithContext.clear();recentByPrevious.clear();choices.clear();choiceTimes.clear();
         latestChoiceByPrefix.clear();rejections.clear();nextByPrevious.clear();
-        nextByTwoPrevious.clear();commonPrefixCache.clear();indexDirty=true;
+        nextByTwoPrevious.clear();previousByNext.clear();commonPrefixCache.clear();indexDirty=true;
     }
     private int indexAtOrAfter(String word) {
         int position=Collections.binarySearch(sortedKeys,word);
