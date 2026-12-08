@@ -56,7 +56,7 @@ public final class SettingsActivity extends Activity {
         try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
         catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
         String report="KontextTastatur "+version+" – Leistungsdiagnose\n"+
-            "Model: LFM2.5 230M QAD Q4_0\n"+
+            "Model: Gemma 3 270M Q8_0\n"+
             "Prediction policy: "+NeuralPredictionMode.fromStored(getSharedPreferences("keyboard_settings",0)
                 .getString(NeuralPredictionMode.PREFERENCE,"")).key+"\n"+
             "Android API: "+android.os.Build.VERSION.SDK_INT+"\n"+
@@ -136,7 +136,7 @@ public final class SettingsActivity extends Activity {
         emailTest.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         layout.addView(emailTest,new LinearLayout.LayoutParams(-1,dp(52)));
         label("Neuronale Wortvorhersage (Deutsch und Englisch)",19);
-        label("LFM2.5 230M (Liquid AI, QAD Q4): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (149,1 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich LFM-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Ein bereits geladenes Gemma-Modell bleibt beim Update gespeichert, wird aber nicht mehr benutzt.",14);
+        label("Gemma 3 270M (Google, Q8): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (291,5 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich Gemma-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Das ursprüngliche Gemma-Modell wird wiederverwendet, falls es bereits vorhanden und geprüft ist. Die LFM-Datei bleibt erhalten.",14);
         modelStore=LocalModelStore.get(this);
         modelStatus=new TextView(this);modelStatus.setText(modelStore.status());layout.addView(modelStatus);
         action("Debug-Bericht kopieren",this::copyDebugReport);
@@ -154,7 +154,7 @@ public final class SettingsActivity extends Activity {
             modelHandler.removeCallbacks(modelPoll);modelHandler.post(modelPoll);
         });
         layout.addView(modelDownload,new LinearLayout.LayoutParams(-1,-2));
-        action("LFM2.5 Modell und Nutzungsbedingungen",()->{
+        action("Gemma 3 Modell und Nutzungsbedingungen",()->{
             try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(LocalModelStore.LICENSE_URL)));}
             catch(Exception e){new AlertDialog.Builder(this).setMessage(LocalModelStore.LICENSE_URL).setPositiveButton("OK",null).show();}
         });
@@ -173,7 +173,7 @@ public final class SettingsActivity extends Activity {
                 .setPositiveButton("OK",null).show();}
         });
         CheckBox neural=new CheckBox(this);neuralCheck=neural;
-        neural.setText("Lokale neuronale Vorschläge (LFM2.5 230M) verwenden");
+        neural.setText("Lokale neuronale Vorschläge (Gemma 3 270M) verwenden");
         neural.setChecked(getSharedPreferences("keyboard_settings",0).getBoolean("neural_predictions",true));
         neural.setOnCheckedChangeListener((button,checked)-> {
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("neural_predictions",checked).apply();
@@ -204,7 +204,7 @@ public final class SettingsActivity extends Activity {
                 }).setNegativeButton("Abbrechen",null).show();
         });
         layout.addView(predictionPolicy,new LinearLayout.LayoutParams(-1,-2));
-        label("Klassisch ist der Standard. Original 0.40 stellt die frühere reine LLM-Wortvorhersage wieder her; gelernte Satzzeichen bleiben oben verfügbar. Die erweiterte Methode ist nur zum Vergleich vorhanden. Alle Lernstatistiken bleiben bei jedem Wechsel erhalten.",14);
+        label("Die ursprüngliche Gemma-Wortvorhersage aus Version 0.34 ist wieder aktiv. Standardmäßig sind auch LLM-Satzzeichen verfügbar. Original 0.34 schaltet diese zusätzliche Funktion aus; gelernte Satzzeichen bleiben oben verfügbar. Alle Lernstatistiken bleiben erhalten.",14);
         label("Lernverhalten",19);
         history=new LearningDatabase(this);
         learnedCount=new TextView(this);
@@ -212,7 +212,7 @@ public final class SettingsActivity extends Activity {
         learnedCount.setOnClickListener(v->refreshLearnedCount());
         layout.addView(learnedCount);
 
-        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Die klassische Methode verwendet die frühere kompakte Statistik; zusätzliche Wortfolgen und Profil-Boni werden nur in der erweiterten Methode verwendet. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
+        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Die ursprüngliche Gemma-Methode verwendet die bestätigten persönlichen Wortstatistiken und tatsächlichen Wortkandidaten; die späteren Beispieltexte und zusätzlichen Bewertungsboni sind deaktiviert. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
         action("Privatmodus umschalten",() -> {
             boolean newValue=!getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("incognito",newValue).apply();

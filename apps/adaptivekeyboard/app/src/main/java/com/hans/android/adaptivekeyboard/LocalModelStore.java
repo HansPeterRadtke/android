@@ -22,16 +22,18 @@ import java.util.regex.Pattern;
  * ever published to the native runtime. A single worker owns all file writes.
  */
 final class LocalModelStore {
-    static final long SIZE = 149081056L;
-    static final String DISPLAY_NAME = "LFM2.5 230M";
-    static final String DIRECTORY = "lfm-model-v1";
-    static final String PAUSE_KEY = "lfm_download_paused";
-    static final String MODEL_PAGE = "https://huggingface.co/LiquidAI/LFM2.5-230M-GGUF";
-    static final String LICENSE_URL = MODEL_PAGE+"/blob/03502067c64ce32ac4fe87b0cec0310a1a13d3e9/LICENSE";
-    static final String SHA256 = "e75f83268de11b2a1bcfab5f3b5c5c0c97569ddbbc0990aad88437e45b8ba292";
+    // Restore the exact verified model used by the original 0.34 release.
+    // The later LFM weight file and partial download are not touched.
+    static final long SIZE = 291543968L;
+    static final String DISPLAY_NAME = "Gemma 3 270M";
+    static final String DIRECTORY = "gemma-model-v1";
+    static final String PAUSE_KEY = "gemma_download_paused";
+    static final String MODEL_PAGE = "https://huggingface.co/gguf-org/gemma-3-270m-gguf";
+    static final String LICENSE_URL = "https://ai.google.dev/gemma/terms";
+    static final String SHA256 = "3ddca8deeb2336bfc70ce19c78b8b159e707edd94b7f32e108bf3caad7abc278";
     static final String MODEL_URL = MODEL_PAGE+"/resolve/"
-        +"03502067c64ce32ac4fe87b0cec0310a1a13d3e9/LFM2.5-230M-QAD-Q4_0.gguf";
-    static final String NAME = "LFM2.5-230M-QAD-Q4_0.gguf";
+        +"a00e873da73d7eaf9e31c5465f5ded90e3d6e903/gemma-3-270m-q8_0.gguf";
+    static final String NAME = "gemma-3-270m-q8_0.gguf";
     private static final Pattern RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
     private static LocalModelStore singleton;
     private final SharedPreferences settings;
@@ -151,7 +153,7 @@ final class LocalModelStore {
             HttpURLConnection c=(HttpURLConnection)url.openConnection();
             connection=c;c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(20000);
             c.setRequestProperty("Accept-Encoding","identity");
-            c.setRequestProperty("User-Agent","KontextTastatur/0.35 local model downloader");
+            c.setRequestProperty("User-Agent","KontextTastatur/0.47 Gemma model downloader");
             if(offset>0)c.setRequestProperty("Range","bytes="+offset+"-");
             if(paused){c.disconnect();throw new IOException("paused");}
             int status;

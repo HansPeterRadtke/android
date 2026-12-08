@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.46.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.47.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||!actual.contains("Prediction policy:")||
                     !actual.contains("Saved unique words:")||!actual.contains("Selected suggestion uses:")||
                     !actual.contains("Saved distinct symbol runs:")||!actual.contains("Confirmed symbol uses:")||
@@ -718,7 +718,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             if(!store.isReady())throw new AssertionError("Model not ready: "+store.status());
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
-            report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            report.append("Gemma 3 270M Q8 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
             if(args!=null&&"true".equals(args.getString("broader_history_only"))){
                 broaderHistoryCheck(model,report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;

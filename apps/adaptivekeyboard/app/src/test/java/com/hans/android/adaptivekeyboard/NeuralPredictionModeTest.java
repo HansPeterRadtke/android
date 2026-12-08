@@ -9,15 +9,26 @@ public final class NeuralPredictionModeTest {
         assertSame(NeuralPredictionMode.CLASSIC,NeuralPredictionMode.fromStored(""));
         assertSame(NeuralPredictionMode.CLASSIC,NeuralPredictionMode.fromStored("invalid"));
         assertTrue(NeuralPredictionMode.CLASSIC.symbols());
-        assertFalse(NeuralPredictionMode.CLASSIC.extended());
+        assertSame(NeuralPredictionMode.CLASSIC,NeuralPredictionMode.fromStored("extended"));
     }
-    @Test public void exactWordOnlyAndExpandedPoliciesAreExplicit(){
-        assertSame(NeuralPredictionMode.ORIGINAL,NeuralPredictionMode.fromStored("original"));
+    @Test public void originalWordOnlyModeIsExplicitAndOldLfmPreferencesAreNotReused(){
+        assertSame(NeuralPredictionMode.ORIGINAL,NeuralPredictionMode.fromStored("gemma034_words"));
         assertFalse(NeuralPredictionMode.ORIGINAL.symbols());
-        assertFalse(NeuralPredictionMode.ORIGINAL.extended());
-        assertSame(NeuralPredictionMode.EXTENDED,NeuralPredictionMode.fromStored("extended"));
-        assertTrue(NeuralPredictionMode.EXTENDED.symbols());
-        assertTrue(NeuralPredictionMode.EXTENDED.extended());
+        assertSame(NeuralPredictionMode.CLASSIC,NeuralPredictionMode.fromStored("original"));
+        assertEquals("gemma_recovery_mode",NeuralPredictionMode.PREFERENCE);
+    }
+    @Test public void originalRankingUsesOnlyNativeScoresAndPreservesSymbolOption(){
+        GemmaPrompt.Request q=GemmaPrompt.request("The result is ","",
+            Collections.emptyList(),Collections.emptyList());
+        List<GemmaPrompt.ScoredWord> raw=Arrays.asList(new GemmaPrompt.ScoredWord("correct",-1),
+            new GemmaPrompt.ScoredWord("wrong",-2),new GemmaPrompt.ScoredWord("ready",-3),
+            new GemmaPrompt.ScoredWord("!",-.5));
+        assertEquals(Arrays.asList("correct","wrong","ready"),
+            GemmaPrompt.rankRestored034(Collections.emptyList(),raw,q,3));
+        assertEquals(Arrays.asList("wrong","ready"),
+            GemmaPrompt.rankRestored034(Collections.singletonList("correct"),raw,q,3));
+        assertEquals(Arrays.asList("!","correct","wrong"),
+            GemmaPrompt.rankRestored034(Collections.emptyList(),raw,q.withSymbols("",Collections.emptyList()),3));
     }
     @Test public void classicRequestKeepsPersonalEvidenceWithoutExpandedExamples(){
         PredictionModel p=new PredictionModel();
@@ -29,7 +40,7 @@ public final class NeuralPredictionModeTest {
         String text="Please check the archive uses ";
         TextContext tc=TextContext.fromBeforeCursor(text);
         List<GemmaPrompt.Evidence> evidence=p.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,"en");
-        GemmaPrompt.Request r=GemmaPrompt.contextStableRequest(p,text,tc,evidence,Collections.emptyList());
+        GemmaPrompt.Request r=GemmaPrompt.request(text,tc.prefix,evidence,Collections.emptyList());
         assertTrue(r.prompt.endsWith("Please check the archive uses"));
         assertFalse(r.prompt.contains("\n\n"));
         assertTrue(r.candidates.contains("parity"));

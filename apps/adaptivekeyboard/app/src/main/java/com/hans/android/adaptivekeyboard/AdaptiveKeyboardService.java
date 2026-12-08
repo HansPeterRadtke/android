@@ -952,7 +952,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             // Retrieve observed marks independently of the most frequent
             // word transitions, so they cannot vanish behind six words.
             final List<String> learnedMarks=tokenHistory.predictSymbols(tokenPrev,tokenPrefix,6);
-            if(symbolPrefix) {
+            if(predictionMode==NeuralPredictionMode.ORIGINAL) {
+                if(symbolPrefix)tokens=SuggestionMixer.merge(tokens,
+                    tokenHistory.predict(tokenPrefix,"",6),6,"");
+            }else if(symbolPrefix) {
                 // Exact existing run is a no-op, not a selectable suggestion.
                 // Keep longer learned runs and words following the mark.
                 List<String> following=new ArrayList<>();
@@ -1015,23 +1018,11 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 spellings.addAll(promptModel.gemmaSpellingCandidates(context.prefix,
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
-            // The default restores the compact 0.40 conditioning and its
-            // original model-score ranking. The later global phrase examples,
-            // authored bonuses and broader vocabulary ranking are opt-in only.
-            final boolean extended=predictionMode.extended();
-            final GemmaPrompt.Request baseRequest=extended?
-                GemmaPrompt.naturalPersonalRequest(promptModel,before,context,history,spellings):
-                GemmaPrompt.contextStableRequest(promptModel,before,context,history,spellings);
-            final Map<String,Double> authored=extended&&context.prefix.isEmpty()?
-                promptModel.authoredPrior(context.prefix,context.previous,context.beforePrevious):
-                Collections.emptyMap();
-            final String profileLanguage=LanguageContext.detect(before,promptModel);
-            final PredictionModel.BroaderHistory broader=extended?promptModel.broaderHistory(
-                baseRequest.completed,baseRequest.fragment,profileLanguage):
-                new PredictionModel.BroaderHistory(Collections.emptyMap(),Collections.emptyMap(),Collections.emptyList());
-            final GemmaPrompt.Request freshRequest=extended?
-                GemmaPrompt.styleExamplesRequest(promptModel,baseRequest,profileLanguage):baseRequest;
-            final boolean useAuthored=extended&&(!authored.isEmpty()||!broader.vocabulary.isEmpty());
+            // Exact original 0.34 prompt preparation, using the existing
+            // confirmed personal evidence and prefix constraints. No later
+            // example injection, score bonuses or frozen headers.
+            final GemmaPrompt.Request freshRequest=GemmaPrompt.request(
+                before,context.prefix,history,spellings);
             final long preparedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(revision!=predictionRevision)return;
@@ -1040,26 +1031,14 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                     neuralWorker.execute(() -> {
                         if(revision!=predictionRevision||!neuralEnabled()||epoch!=localModelEpoch)return;
                         long start=android.os.SystemClock.elapsedRealtimeNanos();
-                        GemmaPrompt.Request stable=extended?promptSession.stabilize(
-                            promptModel,epoch,freshRequest,GemmaPrompt.PERSONAL_CONTEXT_WINDOW,
-                            ()->revision==predictionRevision&&epoch==localModelEpoch):freshRequest;
-                        final GemmaPrompt.Request stableRequest=predictionMode.symbols()?
-                            stable.withSymbols(symbolPrefix?tokenPrefix:"",learnedMarks):stable;
-                        final GemmaPrompt.Request localModelRequest=useAuthored?
-                            GemmaPrompt.broaderCandidates(promptModel,stableRequest,authored,broader,statistical):stableRequest;
+                        final GemmaPrompt.Request localModelRequest=predictionMode.symbols()?
+                            freshRequest.withSymbols(symbolPrefix?tokenPrefix:"",learnedMarks):freshRequest;
                         java.util.function.BooleanSupplier current=()->revision==predictionRevision&&epoch==localModelEpoch;
-                        // Score every displayed neural word with LFM. A small
-                        // number of observed authored candidates replace
-                        // generic fixed paths within the same decode budget.
-                        List<GemmaPrompt.ScoredWord> generated=useAuthored?
-                            localEngine.predictAuthored(localModelFile,localModelRequest,6,epoch,statistical,current):
-                            localEngine.predict(localModelFile,localModelRequest,6,epoch,statistical,current);
+                        List<GemmaPrompt.ScoredWord> generated=localEngine.predict(
+                            localModelFile,localModelRequest,6,epoch,statistical,current);
                         if(!current.getAsBoolean())return;
-                        List<String> lower=extended?GemmaPrompt.rankGenerated(statistical,generated,
-                            localModelRequest,SuggestionSlots.ROW_COUNT,GemmaPrompt.REPETITION_STRENGTH,
-                            authored,GemmaPrompt.AUTHORED_STRENGTH,broader.vocabulary,broader.topics,
-                            GemmaPrompt.BROAD_PERSONAL_STRENGTH):GemmaPrompt.rankGenerated(
-                                statistical,generated,localModelRequest,SuggestionSlots.ROW_COUNT);
+                        List<String> lower=GemmaPrompt.rankRestored034(
+                            statistical,generated,localModelRequest,SuggestionSlots.ROW_COUNT);
                         final long inferenceEnd=android.os.SystemClock.elapsedRealtimeNanos();
                         final long[] metrics=localEngine.metrics();
                         android.util.Log.i("KeyboardLocalModel","Prediction candidates="+generated.size()+

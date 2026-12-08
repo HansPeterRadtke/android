@@ -1,6 +1,48 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.46.0 — reversible recovery of the earlier prediction policy (December 8, 2026)
+## Current version 0.47.0 — restore the original 0.34 Gemma prediction policy (December 8, 2026)
+
+The owner rejected the 0.46 rollback as still incoherent and slow. The
+historical conversation identifies 0.34 as the last explicitly confirmed
+correct LLM word selection, before switching to LFM in 0.35. This is
+stronger evidence for a recovery point than the later latency reports,
+but does not establish that all earlier generated sentences were good.
+
+The exact 0.40 and current original word-only policies gave identical
+results on all 88 paired host replay cases. The native old/current LFM
+word scores also agreed in all 107 tested paths, with a maximum
+independent serial difference below 0.000001. The same-model rollback
+therefore did not identify a changed word-score implementation.
+
+This recovery restores the original Gemma 3 270M base Q8_0 artifact,
+291543968 bytes, SHA-256
+3ddca8deeb2336bfc70ce19c78b8b159e707edd94b7f32e108bf3caad7abc278,
+and the exact 0.34 request construction and word-ranking policy.
+The already downloaded original gemma-model-v1 file is reused after
+verification. LFM files are preserved, not deleted. The default retains
+the newer genuinely model-scored punctuation paths. Original 0.34
+word-only mode omits those paths and restores the earlier token-history
+selection policy. Later phrase examples, extra personal scoring bonuses,
+and frozen personal headers are no longer active. Existing learning
+schema 8 and all saved observations remain compatible.
+
+The historical 0.34 and current native implementations, using the same
+host runtime and Gemma weights, returned identical scores and ranked
+lists for all 431 word paths across 44 contexts; independent serial
+scores matched exactly. Android emulator upgrade succeeded and reused
+the verified original model. All 255 unit tests passed, including
+the recovered artifact identity and ranking. Native smoke tests hit
+7/7 targets, verified 67/67 optimization parity and cancellation,
+and retained nine exact model-scored punctuation paths with visible
+punctuation in six contexts. Durable learning, schema migration and
+debug clipboard checks passed. The retained optimization reduced the
+emulator median from 552.0 to 411.7 ms in that synthetic latency suite.
+No private handset history was read or altered. This release verifies
+restoration of the earlier implementation, not guaranteed long-form
+coherence or physical-phone latency. Evidence:
+ /data/var/keyboard-gemma-270m-test/exact-regression-20261208.
+
+## Version 0.46.0 — reversible recovery of the earlier prediction policy (December 8, 2026)
 
 The owner's 0.45.0 reports show seriously incoherent English and German
 continuations despite a median displayed-prediction latency of 289 ms.

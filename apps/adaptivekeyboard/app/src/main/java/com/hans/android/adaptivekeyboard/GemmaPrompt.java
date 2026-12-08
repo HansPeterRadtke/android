@@ -461,4 +461,37 @@ final class GemmaPrompt {
         for(String key:ranked){if(out.size()>=limit)break;out.add(forms.get(key));}
         return out;
     }
+    /** The historical 0.34 ranking, without later repetition or personal
+     * reweighting. The optional symbol branch does not alter word scores. */
+    static List<String> rankRestored034(List<String> statistics,List<ScoredWord> generated,
+                                      Request request,int limit){
+        Set<String> excluded=new HashSet<>();
+        for(String word:statistics)excluded.add(norm(word));
+        Map<String,Double> scores=new HashMap<>();
+        Map<String,String> forms=new HashMap<>();
+        for(ScoredWord w:generated){
+            boolean symbol=request.allowSymbols&&request.fragment.isEmpty()&&TokenHistory.isSymbol(w.word)&&
+                w.word.startsWith(request.symbolPrefix)&&!w.word.equals(request.symbolPrefix);
+            if(!Double.isFinite(w.logProbability)||(!symbol&&
+                (!PersonalNextWords.valid(w.word)||!compatible(w.word,request.fragment))))continue;
+            String key=norm(w.word);
+            if(excluded.contains(key))continue;
+            if(symbol){
+                if(!scores.containsKey(key)||scores.get(key)<w.logProbability){
+                    scores.put(key,w.logProbability);forms.put(key,w.word);
+                }
+                continue;
+            }
+            // Fuzzy alternatives require a real dictionary/history candidate.
+            // Exact-prefix open model generation remains unrestricted.
+            if(!exact(w.word,request.fragment)&&request.candidates.stream().noneMatch(c->norm(c).equals(key)))continue;
+            double score=w.logProbability-(exact(w.word,request.fragment)?0:2.0);
+            if(!scores.containsKey(key)||scores.get(key)<score){scores.put(key,score);forms.put(key,w.word);}
+        }
+        List<String> ranked=new ArrayList<>(scores.keySet());
+        ranked.sort((a,b)->{int k=Double.compare(scores.get(b),scores.get(a));return k==0?a.compareTo(b):k;});
+        List<String> out=new ArrayList<>();
+        for(String key:ranked){if(out.size()>=limit)break;out.add(forms.get(key));}
+        return out;
+    }
 }

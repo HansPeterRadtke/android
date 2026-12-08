@@ -131,13 +131,12 @@ public class GemmaPromptTest {
             catch(java.io.IOException expected){}
         }
     }
-    @Test public void lfmArtifactHasSeparateImmutableIdentity(){
-        assertEquals(149081056L,LocalModelStore.SIZE);
-        assertEquals("e75f83268de11b2a1bcfab5f3b5c5c0c97569ddbbc0990aad88437e45b8ba292",LocalModelStore.SHA256);
-        assertEquals("lfm-model-v1",LocalModelStore.DIRECTORY);
-        assertNotEquals("gemma-model-v1",LocalModelStore.DIRECTORY);
-        assertNotEquals("gemma_download_paused",LocalModelStore.PAUSE_KEY);
-        assertTrue(LocalModelStore.MODEL_URL.endsWith("/03502067c64ce32ac4fe87b0cec0310a1a13d3e9/LFM2.5-230M-QAD-Q4_0.gguf"));
+    @Test public void recoveredGemmaArtifactMatchesOriginal034(){
+        assertEquals(291543968L,LocalModelStore.SIZE);
+        assertEquals("3ddca8deeb2336bfc70ce19c78b8b159e707edd94b7f32e108bf3caad7abc278",LocalModelStore.SHA256);
+        assertEquals("gemma-model-v1",LocalModelStore.DIRECTORY);
+        assertEquals("gemma_download_paused",LocalModelStore.PAUSE_KEY);
+        assertTrue(LocalModelStore.MODEL_URL.endsWith("/a00e873da73d7eaf9e31c5465f5ded90e3d6e903/gemma-3-270m-q8_0.gguf"));
     }
     @Test public void stableContextKeepsFrequencyPromptAndDynamicCandidatesSeparate(){
         PredictionModel m=new PredictionModel();
