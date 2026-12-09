@@ -72,7 +72,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             GemmaPrompt.Request q=GemmaPrompt.request("The guitar needs new st","st",Collections.emptyList(),Collections.emptyList());
             e.optimization(0);
             java.util.concurrent.atomic.AtomicInteger checks=new java.util.concurrent.atomic.AtomicInteger();
-            List<GemmaPrompt.ScoredWord> cancelled=e.predict(model,q,6,4,Collections.emptyList(),()->checks.incrementAndGet()<7);
+            List<GemmaPrompt.ScoredWord> cancelled=e.predict(model,q,6,4,Collections.emptyList(),()->checks.incrementAndGet()<9);
             if(!cancelled.isEmpty()||e.metrics()[7]!=1)throw new AssertionError("Cancellation not exercised after first batch: "+checks+" / "+Arrays.toString(e.metrics()));
             List<String> resumed=GemmaPrompt.rankGenerated(Collections.emptyList(),e.predict(model,q,6,4,Collections.emptyList(),()->true),q,3);
             e.clear();
@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.49.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.50.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||!actual.contains("Prediction policy:")||
                     !actual.contains("Saved unique words:")||!actual.contains("Selected suggestion uses:")||
                     !actual.contains("Saved distinct symbol runs:")||!actual.contains("Confirmed symbol uses:")||
@@ -302,6 +302,125 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             context.deleteDatabase(name);
         }
     }
+    private void stableContextCheck(File model,StringBuilder report)throws Exception{
+        PredictionModel p=new PredictionModel();
+        String base="I checked the machine this morning. The previous installation is running normally, but I want to verify the newest build. Please open the ";
+        String[] words={"file","folder","settings","report","app","dashboard","project","repository","release"};
+        for(int i=0;i<words.length;i++){
+            int count=90-i*9;
+            p.restoreWord(words[i],count,0);
+            p.restorePair("the",words[i],count);
+            p.restoreTriple("open","the",words[i],count);
+        }
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Model not ready for context test");
+            e.optimization(2);
+            String previous=null;
+            int reused=0,steps=0;
+            for(String fragment:Arrays.asList("","r","re","rep","repo","rep","report","")){
+                String before=base+fragment;
+                TextContext tc=TextContext.fromBeforeCursor(before);
+                String lang=LanguageContext.detect(before,p);
+                List<GemmaPrompt.Evidence> history=p.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,lang);
+                List<String> candidates=Arrays.asList("repository","report","release","file","folder");
+                GemmaPrompt.Request original=GemmaPrompt.request(before,tc.prefix,history,candidates);
+                GemmaPrompt.Request request=GemmaPrompt.contextStableRequest(p,before,tc,history,candidates);
+                if(!request.candidates.equals(original.candidates))
+                    throw new AssertionError("Prefix-dependent candidates changed");
+                if(previous!=null&&!previous.equals(request.prompt))
+                    throw new AssertionError("Context changed while editing unfinished word");
+                long start=System.nanoTime();
+                List<GemmaPrompt.ScoredWord> raw=e.predict(model,request,6,6,Collections.emptyList(),()->true);
+                long elapsed=(System.nanoTime()-start)/1_000_000;
+                long[] m=e.metrics();
+                if(m[4]<=0||m[5]<=0)throw new AssertionError("Missing context metrics");
+                if(previous!=null){
+                    if(m[5]!=m[6])throw new AssertionError("Context was recalculated: "+m[6]+"/"+m[5]);
+                    reused++;
+                }
+                List<String> lower=GemmaPrompt.rankGenerated(Collections.emptyList(),raw,request,3);
+                for(String word:lower)if(!GemmaPrompt.compatible(word,fragment))
+                    throw new AssertionError("Invalid generated word");
+                report.append("Synthetic prefix ").append(fragment).append(": context ")
+                    .append(m[6]).append('/').append(m[5]).append(" tokens reused; ")
+                    .append(elapsed).append(" ms; ").append(lower).append('\n');
+                previous=request.prompt;steps++;
+            }
+            if(reused!=steps-1)throw new AssertionError("Incomplete context reuse");
+            report.append("PASS: complete context reuse on ").append(reused).append('/')
+                .append(steps-1).append(" successive edits; model-scored candidate rules retained.\n");
+        }
+    }
+    private void openingCheck(File model,StringBuilder report)throws Exception{
+        PredictionModel p=new PredictionModel();CommonLexiconCase.seed(p);
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Opening model unavailable");
+            e.optimization(2);
+            for(String seed:Arrays.asList("","I ","Ich ","We ","Wir ")){
+                p.clearLearningData();e.clear();String text=seed;
+                for(int i=0;i<10;i++){
+                    TextContext tc=TextContext.fromBeforeCursor(text);
+                    String lang=LanguageContext.detect(text,p);
+                    List<GemmaPrompt.Evidence> evidence=p.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,lang);
+                    GemmaPrompt.Request request=GemmaPrompt.contextStableRequest(p,text,tc,evidence,Collections.emptyList());
+                    List<String> lower=GemmaPrompt.rankGenerated(Collections.emptyList(),
+                        e.predict(model,request,6,6,Collections.emptyList(),()->true),request,3);
+                    if(lower.isEmpty())throw new AssertionError("No opening predictions for "+text);
+                    String selected=lower.get(0);
+                    if(i==0&&Arrays.asList("q","question","text").contains(TextContext.normalize(selected)))
+                        throw new AssertionError("Opening prompt artifact "+selected);
+                    TextContext prev=TextContext.fromBeforeCursor(text);
+                    if(!prev.previous.isEmpty()&&TextContext.normalize(prev.previous).equals(TextContext.normalize(prev.beforePrevious))&&
+                        TextContext.normalize(prev.previous).equals(TextContext.normalize(selected)))
+                        throw new AssertionError("Third repeated word: "+text+selected);
+                    text+=selected+" ";
+                }
+                report.append("Synthetic selection from ").append(seed.isEmpty()?"empty":seed.trim())
+                    .append(": ").append(text.trim()).append('\n');
+            }
+        }
+        report.append("PASS: five ten-word opening rollouts; no Q/Text initial artifact or unsupported triple repetition.\n");
+    }
+    private void prefillCheck(File model,StringBuilder report)throws Exception{
+        String prompt="Previously used words and frequencies: file=90, folder=70, settings=60, report=50. Text: I checked the machine this morning. The previous installation is running normally, but I want to verify the newest build. Please open the";
+        GemmaPrompt.Request q=new GemmaPrompt.Request(prompt,"Please open the","rep",
+            Collections.emptyList(),Arrays.asList("report","repository","repeated"));
+        List<String> upper=Collections.singletonList("reply");
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Model not ready for prefill test");
+            List<String> reference=null;
+            for(int chunk:new int[]{128,32,16}){
+                e.prefillChunk(chunk);
+                long started=System.nanoTime();
+                java.util.concurrent.atomic.AtomicInteger checks=new java.util.concurrent.atomic.AtomicInteger();
+                List<GemmaPrompt.ScoredWord> cancelled=e.predict(model,q,6,8,upper,()->checks.incrementAndGet()<6);
+                double cancelMs=(System.nanoTime()-started)/1e6;
+                if(!cancelled.isEmpty()||e.metrics()[7]!=0)
+                    throw new AssertionError("Cancelled prefill produced alternatives");
+                List<String> resumed=GemmaPrompt.rankGenerated(upper,e.predict(model,q,6,8,upper,()->true),q,3);
+                long[] m=e.metrics();
+                if(m[6]!=Math.min(m[5],chunk))throw new AssertionError("Incorrect partial-prefix reuse: "+Arrays.toString(m));
+                e.clear();
+                List<String> fresh=GemmaPrompt.rankGenerated(upper,e.predict(model,q,6,8,upper,()->true),q,3);
+                if(fresh.isEmpty()||!fresh.equals(resumed))throw new AssertionError("Cancelled prefill corrupted output");
+                if(reference==null)reference=fresh;
+                else if(!reference.equals(fresh))throw new AssertionError("Prefill chunk changes the suggested words");
+                e.clear();checks.set(0);
+                e.predict(model,q,6,8,upper,()->checks.incrementAndGet()<6);
+                GemmaPrompt.Request diff=GemmaPrompt.request("Ich habe heute die Ergebnisse überprüft. Jetzt brauche ich die Date","Date",Collections.emptyList(),Arrays.asList("Datei","Dateien"));
+                List<String> diverged=GemmaPrompt.rankGenerated(Collections.emptyList(),
+                    e.predict(model,diff,6,8,Collections.emptyList(),()->true),diff,3);
+                e.clear();
+                List<String> expected=GemmaPrompt.rankGenerated(Collections.emptyList(),
+                    e.predict(model,diff,6,8,Collections.emptyList(),()->true),diff,3);
+                if(expected.isEmpty()||!expected.equals(diverged))throw new AssertionError("Divergent context cache corruption");
+                report.append(String.format(Locale.US,"Chunk %d: canceled after %.1f ms; retained %d/%d tokens; output parity and divergent context passed%n",
+                    chunk,cancelMs,m[6],m[5]));
+            }
+            report.append("CPU kernel: ").append(GemmaEngine.runtimeVariant).append('\n');
+            report.append("PASS: bounded prefill cancellation and exact partial-context reuse.\n");
+        }
+    }
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
@@ -336,6 +455,19 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
             report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            if(args!=null&&"true".equals(args.getString("prefill_only"))){
+                prefillCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
+            if(args!=null&&"true".equals(args.getString("opening_only"))){
+                openingCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
+            if(args!=null&&"true".equals(args.getString("stable_context_only"))){
+                stableContextCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
+
             String[][] cases={
                 {"I am thirsty, so I will drink a glass of ","","water"},
                 {"To tighten the loose screw, I need a screw","screw","screwdriver"},

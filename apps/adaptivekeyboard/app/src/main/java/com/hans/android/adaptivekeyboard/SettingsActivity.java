@@ -57,14 +57,15 @@ public final class SettingsActivity extends Activity {
         catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
         String report="KontextTastatur "+version+" – Leistungsdiagnose\n"+
             "Model: LFM2.5 230M QAD Q4_0\n"+
-            "Prediction policy: original_036\n"+
+            "Prediction policy: original_039_040\n"+
             "Android API: "+android.os.Build.VERSION.SDK_INT+"\n"+
             "CPU ABI: "+String.join(", ",android.os.Build.SUPPORTED_ABIS)+"\n"+
             "Available logical processors: "+Runtime.getRuntime().availableProcessors()+"\n"+
             "Inference threads: "+Math.min(3,Runtime.getRuntime().availableProcessors())+"\n"+
             "Model status: "+modelStore.status()+"\n"+
             "Runtime: "+GemmaEngine.runtimeStatus+"\n"+
-            "CPU kernel: original 0.36 generic runtime\n";
+            "CPU kernel: "+GemmaEngine.runtimeVariant+"\n"+
+            "Context chunk: "+GemmaEngine.PREFILL_CHUNK+" tokens\n";
         final String timings=PredictionTimings.debugReport();
         history.readLearningStats(stats->runOnUiThread(()->{
             if(isDestroyed())return;
@@ -178,7 +179,7 @@ public final class SettingsActivity extends Activity {
         emailTest.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         layout.addView(emailTest,new LinearLayout.LayoutParams(-1,dp(52)));
         label("Neuronale Wortvorhersage (Deutsch und Englisch)",19);
-        label("LFM2.5 230M (Liquid AI, QAD Q4): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (149,1 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich LFM-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Die ursprünglich bestätigte Vorhersagemethode aus 0.36.0 ist wieder aktiv. Bereits vorhandene LFM-Modelldateien werden nach Prüfung wiederverwendet. Gelernte Satzzeichen bleiben in der statistischen Zeile verfügbar.",14);
+        label("LFM2.5 230M (Liquid AI, QAD Q4): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (149,1 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich LFM-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Die ursprüngliche Vorhersagemethode aus 0.39/0.40 mit der Korrektur für Nachrichtenanfänge ist wieder aktiv. Bereits vorhandene LFM-Modelldateien werden nach Prüfung wiederverwendet. Gelernte Satzzeichen bleiben in der statistischen Zeile verfügbar.",14);
         modelStore=LocalModelStore.get(this);
         modelStatus=new TextView(this);modelStatus.setText(modelStore.status());layout.addView(modelStatus);
         action("Debug-Bericht kopieren",this::copyDebugReport);
@@ -223,7 +224,7 @@ public final class SettingsActivity extends Activity {
             AdaptiveKeyboardService.refreshSettings();
         });
         layout.addView(neural);
-        label("Vorhersagemethode: Original 0.36.0",16);
+        label("Vorhersagemethode: Original 0.39/0.40",16);
         label("Die ursprüngliche Wortvorhersage und Modell-Laufzeit sind wieder aktiv. Die Lernstatistiken bleiben vollständig erhalten.",14);
         label("Lernverhalten",19);
         history=new LearningDatabase(this);
@@ -232,7 +233,7 @@ public final class SettingsActivity extends Activity {
         learnedCount.setOnClickListener(v->refreshLearnedCount());
         layout.addView(learnedCount);
 
-        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Die ursprüngliche Methode berücksichtigt persönliche Wortstatistiken und tatsächliche Wortkandidaten wie in Version 0.36.0. Nur das ausdrücklich gekennzeichnete isolierte Testfeld ist vom Lernen ausgenommen. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
+        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Die ursprüngliche Methode berücksichtigt persönliche Wortstatistiken und tatsächliche Wortkandidaten wie in Version 0.39/0.40. Nur das ausdrücklich gekennzeichnete isolierte Testfeld ist vom Lernen ausgenommen. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
         action("Privatmodus umschalten",() -> {
             boolean newValue=!getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("incognito",newValue).apply();

@@ -11,7 +11,7 @@ public final class PredictionTraceTest {
         GemmaPrompt.Request original=GemmaPrompt.request(text,"",Arrays.asList(
             new GemmaPrompt.Evidence("candidate",4,2,2,0,0,0)),Collections.emptyList());
         GemmaPrompt.Request actual=original;
-        PredictionTrace.record(ticket,n,"original_036",actual,Arrays.asList("candidate"),
+        PredictionTrace.record(ticket,n,"original_039_040",actual,Arrays.asList("candidate"),
             Arrays.asList(new GemmaPrompt.ScoredWord("candidate",-2)),Arrays.asList("candidate"),
             Arrays.asList("","candidate","","","candidate",""),new long[11]);
     }

@@ -1,6 +1,52 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.49.0 — restore the owner-confirmed 0.36 predictor (December 9, 2026)
+## Current version 0.50.0 — restore the verified 0.39 opening prompt and 0.40 runtime (December 9, 2026)
+
+The owner reported the same Q/T/Text loop after the 0.49 restoration.
+Review of the historical feedback identifies the 0.38 opening regression
+at December 7, 19:25 CET, its correction in 0.39, and the later coherent
+0.39 continuous-selection example. The 0.36 rollback had incorrectly
+removed this established fix. Version 0.50 restores the exact historical
+0.39/0.40 GemmaPrompt source, the corresponding service request call,
+and the exact four native binaries and Java engine from verified 0.40.
+The LFM2.5 230M QAD Q4_0 weights, directory, URL, size and digest are
+unchanged. No additional model download is necessary if the previously
+verified weight file remains present. ARM DotProd and the earlier
+32-token prefill cancellation are restored. No new personalization or
+cross-row ranking method is introduced. Database schema 8, provenance
+counters, selected-only indexing and duplicate-confirmation protection,
+numeric diagnostics and the isolated opt-in trace remain compatible.
+
+The paired Nitro host comparison completed 73 opening contexts with
+three prompt arms on the old decoder and the restored historical arm
+on the newer host decoder. The old policy reproduced the opening
+loop even without learned history. The historical policy increased
+combined target hits from 66 to 68 and lower-row hits from 40 to 43.
+Across 128 eighteen-selection rollouts, including four synthetic
+history profiles with deliberately accepted erroneous words, the
+old policy produced 41 single-letter artifacts in 20 ordinary
+message sequences (360 selections); the historical correction
+produced none on either tested native host implementation. Sequences
+already containing Q/Text garbage could still continue incoherently.
+Some ordinary continuations were generic or awkward; these checks
+verify the specific opening regression, not unrestricted writing
+quality or a match to the owner's private history.
+
+All 228 unit tests passed. Android emulator upgrade from 0.49 reused
+the original model and passed learning, source migration, diagnostic
+copy, five ten-word opening rollouts, seven successive cached-prefix
+edits, and cancellation/resumption checks. The actual IME was also
+tested by ten consecutive taps of the middle lower-row suggestion
+from an empty isolated editor. The resulting text was "Der Autor
+ist ein deutscher Autor mit einer langen Tradition"; the recorded
+model policy and all ten taps matched, without Q/Text artifacts.
+Every logical table of the existing emulator database and its schema
+version was identical before and after the upgrade and all tests.
+The original emulator input method was restored. Physical handset
+quality and latency still require verification. Evidence:
+ /data/var/keyboard-gemma-270m-test/opening-regression-20261209.
+
+## Version 0.49.0 — restore the owner-confirmed 0.36 predictor (December 9, 2026)
 
 The owner explicitly required restoration of the last positively confirmed
 version, not another speculative model or prompt experiment. Conversation

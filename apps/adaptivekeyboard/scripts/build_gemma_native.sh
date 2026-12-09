@@ -25,14 +25,30 @@ if [[ ! -f "$source/.keyboard-revision" ]]; then
 fi
 [[ "$(cat "$source/.keyboard-revision")" == "$rev" ]]
 [[ -f "$ndk/build/cmake/android.toolchain.cmake" ]]
-for abi in arm64-v8a x86_64; do
-    cmake -S "$app/src/main/cpp" -B "$build/$abi" -G Ninja \
+# Separate code generation and loading for optional ARM acceleration.
+# Unsupported CPUs keep the original compatible baseline binary.
+for variant in arm64-v8a x86_64 arm64-v8a-dotprod; do
+    abi="$variant"
+    dotprod=OFF
+    lib=libkontextgemma.so
+    if [[ "$variant" == arm64-v8a-dotprod ]]; then
+        abi=arm64-v8a
+        dotprod=ON
+        lib=libkontextgemma_dotprod.so
+    fi
+    cmake -S "$app/src/main/cpp" -B "$build/$variant" -G Ninja \
       -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
       -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
-      -DCMAKE_BUILD_TYPE=Release -DLLAMA_SOURCE="$source"
-    cmake --build "$build/$abi" --target kontextgemma --parallel "${KEYBOARD_BUILD_JOBS:-2}"
+      -DCMAKE_BUILD_TYPE=Release -DLLAMA_SOURCE="$source" -DKEYBOARD_DOTPROD="$dotprod"
+    targets=(kontextgemma)
+    if [[ "$variant" == arm64-v8a ]]; then targets+=(kontextfeatures); fi
+    cmake --build "$build/$variant" --target "${targets[@]}" --parallel "${KEYBOARD_BUILD_JOBS:-2}"
     mkdir -p "$out/$abi"
-    cp "$build/$abi/libkontextgemma.so" "$out/$abi/libkontextgemma.so.tmp"
-    "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$out/$abi/libkontextgemma.so.tmp"
-    mv "$out/$abi/libkontextgemma.so.tmp" "$out/$abi/libkontextgemma.so"
+    libs=("$lib")
+    if [[ "$variant" == arm64-v8a ]]; then libs+=(libkontextfeatures.so); fi
+    for name in "${libs[@]}"; do
+        cp "$build/$variant/$name" "$out/$abi/$name.tmp"
+        "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$out/$abi/$name.tmp"
+        mv "$out/$abi/$name.tmp" "$out/$abi/$name"
+    done
 done
