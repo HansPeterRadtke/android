@@ -4,18 +4,20 @@ import static org.junit.Assert.*;
 import java.util.*;
 
 public final class NeuralPredictionModeTest {
-    @Test public void existingInstallsDefaultToEarlierRankingWithSymbols(){
-        assertSame(NeuralPredictionMode.CLASSIC,NeuralPredictionMode.fromStored(null));
-        assertSame(NeuralPredictionMode.CLASSIC,NeuralPredictionMode.fromStored(""));
-        assertSame(NeuralPredictionMode.CLASSIC,NeuralPredictionMode.fromStored("invalid"));
+    @Test public void existingInstallsDefaultToDirectContextWithSymbols(){
+        assertSame(NeuralPredictionMode.DIRECT,NeuralPredictionMode.fromStored(null));
+        assertSame(NeuralPredictionMode.DIRECT,NeuralPredictionMode.fromStored(""));
+        assertSame(NeuralPredictionMode.DIRECT,NeuralPredictionMode.fromStored("invalid"));
         assertTrue(NeuralPredictionMode.CLASSIC.symbols());
-        assertSame(NeuralPredictionMode.CLASSIC,NeuralPredictionMode.fromStored("extended"));
+        assertSame(NeuralPredictionMode.DIRECT,NeuralPredictionMode.fromStored("extended"));
+        assertTrue(NeuralPredictionMode.DIRECT.direct());
+        assertFalse(NeuralPredictionMode.CLASSIC.direct());
     }
     @Test public void originalWordOnlyModeIsExplicitAndOldLfmPreferencesAreNotReused(){
         assertSame(NeuralPredictionMode.ORIGINAL,NeuralPredictionMode.fromStored("gemma034_words"));
         assertFalse(NeuralPredictionMode.ORIGINAL.symbols());
-        assertSame(NeuralPredictionMode.CLASSIC,NeuralPredictionMode.fromStored("original"));
-        assertEquals("gemma_recovery_mode",NeuralPredictionMode.PREFERENCE);
+        assertSame(NeuralPredictionMode.DIRECT,NeuralPredictionMode.fromStored("original"));
+        assertEquals("prediction_policy_048",NeuralPredictionMode.PREFERENCE);
     }
     @Test public void originalRankingUsesOnlyNativeScoresAndPreservesSymbolOption(){
         GemmaPrompt.Request q=GemmaPrompt.request("The result is ","",

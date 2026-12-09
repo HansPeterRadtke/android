@@ -80,6 +80,30 @@ public final class SettingsActivity extends Activity {
             }
         }));
     }
+    /** Raw context is not included in the ordinary numeric debug report.
+     * This separate report is explicitly recorded only in the isolated
+     * test editor, previewed, and copied only on a second user action. */
+    private void showQualityTrace(){
+        String report=PredictionTrace.stopAndReport();
+        TextView preview=new TextView(this);
+        preview.setTextIsSelectable(true);
+        preview.setTextSize(12);
+        preview.setPadding(dp(16),dp(10),dp(16),dp(10));
+        preview.setText(report);
+        ScrollView scroll=new ScrollView(this);scroll.addView(preview);
+        new AlertDialog.Builder(this).setTitle("Testprotokoll (enthält Testtext und Wortvorschläge)")
+            .setView(scroll).setNegativeButton("Schließen",null)
+            .setPositiveButton("Kopieren",(dialog,which)->{
+                ClipboardManager clipboard=(ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
+                if(clipboard==null)return;
+                ClipData clip=ClipData.newPlainText("KontextTastatur Testprotokoll",report);
+                android.os.PersistableBundle extras=new android.os.PersistableBundle();
+                extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
+                clip.getDescription().setExtras(extras);
+                clipboard.setPrimaryClip(clip);
+                Toast.makeText(this,"Testprotokoll kopiert",Toast.LENGTH_SHORT).show();
+            }).show();
+    }
     private void refreshLearnedCount() {
         if(history!=null)history.readLearningStats(stats->runOnUiThread(()->{
             if(isDestroyed())return;
@@ -98,7 +122,7 @@ public final class SettingsActivity extends Activity {
     @Override protected void onPause(){modelHandler.removeCallbacks(modelPoll);super.onPause();}
     @Override protected void onDestroy() {
         modelHandler.removeCallbacks(modelPoll);
-        if(history!=null)history.close();super.onDestroy();
+        PredictionTrace.clear();if(history!=null)history.close();super.onDestroy();
     }
     private int dp(int v) { return Math.round(getResources().getDisplayMetrics().density*v); }
     @Override public void onCreate(Bundle b) {
@@ -107,7 +131,7 @@ public final class SettingsActivity extends Activity {
         layout=new LinearLayout(this); layout.setPadding(dp(22),dp(26),dp(22),dp(24));layout.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(layout); setContentView(scroll);
         label("KontextTastatur",24);
-        label("Deutsch QWERTZ. Oben drei statistische Vorschläge, unten drei LFM-LLM-Vorschläge. Die stärksten Treffer stehen jeweils in der Mitte. Wortvorschläge fügen nur bei Bedarf vor dem nächsten Wort ein Leerzeichen ein; Satzzeichen werden direkt angefügt. Bestätigte Wörter und persönliche Leerzeichen-Gewohnheiten werden nur lokal gespeichert.",15);
+        label("Deutsch QWERTZ. Oben drei statistische Vorschläge, unten drei Gemma-Vorschläge. Die stärksten Treffer stehen jeweils in der Mitte. Wortvorschläge fügen nur bei Bedarf vor dem nächsten Wort ein Leerzeichen ein; Satzzeichen werden direkt angefügt. Bestätigte Wörter und persönliche Leerzeichen-Gewohnheiten werden nur lokal gespeichert.",15);
         action("1. Tastatur in Android aktivieren",() -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
         action("2. KontextTastatur auswählen",() -> {
             InputMethodManager imm=(InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -122,6 +146,26 @@ public final class SettingsActivity extends Activity {
         caretTest.setPadding(0,dp(3),0,dp(5));
         layout.addView(caretTest,new LinearLayout.LayoutParams(-1,-2));
         input.setReadout(caretTest);
+        label("Isolierter Qualitätstest (ohne Lernen)",16);
+        label("Nur dieses separate Testfeld lernt keine Wörter. Starten Sie die Aufzeichnung ausdrücklich, um Testtext, tatsächlichen Modellkontext, Wortkandidaten, Modellbewertungen und Tastendrücke im Arbeitsspeicher zu vergleichen. Nichts wird automatisch gespeichert oder übertragen.",14);
+        EditText qualityTest=new EditText(this);
+        qualityTest.setId(R.id.quality_test_editor);
+        qualityTest.setSaveEnabled(false);
+        qualityTest.setHint("Testtext eingeben oder Vorschläge auswählen …");
+        qualityTest.setMinLines(2);qualityTest.setGravity(Gravity.TOP);
+        qualityTest.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        layout.addView(qualityTest,new LinearLayout.LayoutParams(-1,dp(100)));
+        action("Testaufzeichnung starten",()->{
+            PredictionTrace.begin();
+            qualityTest.requestFocus();
+            InputMethodManager imm=(InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE);
+            if(imm!=null)imm.showSoftInput(qualityTest,InputMethodManager.SHOW_IMPLICIT);
+            AdaptiveKeyboardService.refreshSettings();
+            Toast.makeText(this,"Aufzeichnung nur im isolierten Testfeld aktiv",Toast.LENGTH_SHORT).show();
+        });
+        action("Testprotokoll ansehen / kopieren",this::showQualityTrace);
+        action("Testprotokoll löschen",()->{PredictionTrace.clear();
+            Toast.makeText(this,"Testprotokoll gelöscht",Toast.LENGTH_SHORT).show();});
         label("Feldtypen ausprobieren (URL / E-Mail)",15);
         EditText urlTest=new EditText(this);
         urlTest.setHint("https://example.com/path-name");
@@ -204,7 +248,7 @@ public final class SettingsActivity extends Activity {
                 }).setNegativeButton("Abbrechen",null).show();
         });
         layout.addView(predictionPolicy,new LinearLayout.LayoutParams(-1,-2));
-        label("Die ursprüngliche Gemma-Wortvorhersage aus Version 0.34 ist wieder aktiv. Standardmäßig sind auch LLM-Satzzeichen verfügbar. Original 0.34 schaltet diese zusätzliche Funktion aus; gelernte Satzzeichen bleiben oben verfügbar. Alle Lernstatistiken bleiben erhalten.",14);
+        label("Direkter Textkontext verwendet den tatsächlichen Text statt eines Häufigkeits-Vorspanns. Der beste LLM-Vorschlag darf mit der Statistik übereinstimmen. Wiederholte Folgen und sehr unwahrscheinliche Alternativen werden begrenzt. Die früheren Gemma-Methoden bleiben zum Vergleich verfügbar. Alle Lernstatistiken bleiben erhalten.",14);
         label("Lernverhalten",19);
         history=new LearningDatabase(this);
         learnedCount=new TextView(this);
@@ -212,7 +256,7 @@ public final class SettingsActivity extends Activity {
         learnedCount.setOnClickListener(v->refreshLearnedCount());
         layout.addView(learnedCount);
 
-        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Die ursprüngliche Gemma-Methode verwendet die bestätigten persönlichen Wortstatistiken und tatsächlichen Wortkandidaten; die späteren Beispieltexte und zusätzlichen Bewertungsboni sind deaktiviert. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
+        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Die direkte Methode berücksichtigt persönliche Wortstatistiken bei der Auswahl der tatsächlich vom Modell bewerteten Kandidaten; die obere Zeile bleibt rein statistisch. Nur das ausdrücklich gekennzeichnete isolierte Testfeld ist vom Lernen ausgenommen. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
         action("Privatmodus umschalten",() -> {
             boolean newValue=!getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("incognito",newValue).apply();

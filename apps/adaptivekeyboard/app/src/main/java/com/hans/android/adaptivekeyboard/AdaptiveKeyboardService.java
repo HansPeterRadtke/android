@@ -87,7 +87,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     // The selected local model is acquired separately from the APK and remains CPU-local.
     private final GemmaEngine localEngine=new GemmaEngine();
     private final GemmaPrompt.Session promptSession=new GemmaPrompt.Session();
-    private volatile NeuralPredictionMode neuralMode=NeuralPredictionMode.CLASSIC;
+    private volatile NeuralPredictionMode neuralMode=NeuralPredictionMode.DIRECT;
     private LocalModelStore localModelStore;
     private Runnable localModelReady;
     private volatile long localModelEpoch;
@@ -677,8 +677,13 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         }
         clearSavedDraft();
     }
+    private boolean isolatedQualityField() {
+        return gifField==null && info!=null && info.fieldId==R.id.quality_test_editor &&
+            getPackageName().equals(info.packageName);
+    }
     private boolean learnsMessageText() {
-        return gifField==null && !sensitive && !privateMode && EditorPolicy.learns(editorKind);
+        return gifField==null && !sensitive && !privateMode && !isolatedQualityField() &&
+            EditorPolicy.learns(editorKind);
     }
 
     private void updatePredictionRowVisibility() {
@@ -915,6 +920,9 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         final EditorSnapshot local=gifField==null?null:captureEditor(ic);
         final long snapshotEpoch=localModelEpoch;
         final NeuralPredictionMode predictionMode=neuralMode;
+        // Only the explicitly started, app-owned isolated test field can
+        // record textual diagnostics. Capture the ticket before async work.
+        final long traceTicket=PredictionTrace.ticket(isolatedQualityField());
         fastPredictWorker.execute(() -> {
             if(revision!=predictionRevision)return;
             long started=android.os.SystemClock.elapsedRealtimeNanos();
@@ -1031,14 +1039,18 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                     neuralWorker.execute(() -> {
                         if(revision!=predictionRevision||!neuralEnabled()||epoch!=localModelEpoch)return;
                         long start=android.os.SystemClock.elapsedRealtimeNanos();
-                        final GemmaPrompt.Request localModelRequest=predictionMode.symbols()?
+                        final GemmaPrompt.Request baselineRequest=predictionMode.symbols()?
                             freshRequest.withSymbols(symbolPrefix?tokenPrefix:"",learnedMarks):freshRequest;
+                        final GemmaPrompt.Request localModelRequest=predictionMode.direct()?
+                            ContextPrediction.prepare(baselineRequest,language):baselineRequest;
                         java.util.function.BooleanSupplier current=()->revision==predictionRevision&&epoch==localModelEpoch;
                         List<GemmaPrompt.ScoredWord> generated=localEngine.predict(
-                            localModelFile,localModelRequest,6,epoch,statistical,current);
+                            localModelFile,localModelRequest,6,epoch,
+                            predictionMode.direct()?Collections.emptyList():statistical,current);
                         if(!current.getAsBoolean())return;
-                        List<String> lower=GemmaPrompt.rankRestored034(
-                            statistical,generated,localModelRequest,SuggestionSlots.ROW_COUNT);
+                        List<String> lower=predictionMode.direct()?
+                            ContextPrediction.rank(localModelRequest,generated,statistical,SuggestionSlots.ROW_COUNT):
+                            GemmaPrompt.rankRestored034(statistical,generated,localModelRequest,SuggestionSlots.ROW_COUNT);
                         final long inferenceEnd=android.os.SystemClock.elapsedRealtimeNanos();
                         final long[] metrics=localEngine.metrics();
                         android.util.Log.i("KeyboardLocalModel","Prediction candidates="+generated.size()+
@@ -1050,7 +1062,11 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                             if(active==this&&revision==predictionRevision&&epoch==localModelEpoch&&
                                 !typingSensitive()&&!privateMode&&neuralEnabled()&&
                                 KeyboardLayoutPolicy.predictsIn(mode)){
-                                updateLlmRow(lower,revision);
+                                updateLlmRow(lower,revision,predictionMode.direct());
+                                if(traceTicket>=0&&isolatedQualityField()&&lastCandidateRevision==revision)
+                                    PredictionTrace.record(traceTicket,revision,predictionMode.key,
+                                        baselineRequest,localModelRequest,statistical,generated,lower,
+                                        Arrays.asList(visibleWords.clone()),metrics);
                                 if(!lower.isEmpty()&&metrics[4]>0&&lastCandidateRevision==revision){
                                     PredictionTimings.record(new PredictionTimings.Sample(
                                         requestedAt,started,took,rankedAt,preparedAt,start,
@@ -1079,11 +1095,12 @@ public final class AdaptiveKeyboardService extends InputMethodService {
 
     /** The asynchronous LLM completion must never re-render the upper row.
      * Its words, buttons, actions and capitalization remain exactly as shown. */
-    private void updateLlmRow(List<String> lower,int revision) {
+    private void updateLlmRow(List<String> lower,int revision,boolean independent) {
         if(revision!=predictionRevision||lastCandidateRevision!=revision||
             lastRankedSuggestionWords.size()!=SuggestionSlots.COUNT||suggestions[3]==null)return;
         List<String> upper=new ArrayList<>(lastRankedSuggestionWords.subList(0,SuggestionSlots.ROW_COUNT));
-        lastRankedSuggestionWords=SuggestionSlots.compose(upper,lower);
+        lastRankedSuggestionWords=independent?SuggestionSlots.composeIndependent(upper,lower):
+            SuggestionSlots.compose(upper,lower);
         renderSuggestionPositions(SuggestionSlots.ROW_COUNT,SuggestionSlots.COUNT,false);
     }
 
@@ -1162,6 +1179,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         String actualBefore=beforeChars.toString();
         CharSequence selected=ic.getSelectedText(0);
         if(selected!=null && selected.length()>0)return;
+        if(isolatedQualityField())
+            PredictionTrace.tap(PredictionTrace.ticket(true),lastCandidateRevision,position,chosen);
         if(TokenHistory.isSymbol(chosen)) {
             String prefix=GrammarTokens.activeSymbol(actualBefore);
             if(!prefix.isEmpty()) {

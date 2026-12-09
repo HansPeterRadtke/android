@@ -1,6 +1,65 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.47.0 — restore the original 0.34 Gemma prediction policy (December 8, 2026)
+## Current version 0.48.0 — isolate actual text context and capture reproducible quality tests (December 9, 2026)
+
+The owner's 0.47.0 handset still produced repetitive generated passages
+and reported 833 ms median latency. Changing the model again would
+not isolate the remaining problem. The original verified Gemma 3 270M
+base Q8 weights and current native runtime remain unchanged.
+
+The new default direct-context policy supplies actual completed text
+without explanatory word-frequency metadata or historical phrase examples.
+A short genre label is used only for the empty opening. Personal history
+and spelling candidates remain available as genuinely model-scored paths,
+and the upper statistical row continues to use all existing observations.
+The strongest lower-row candidate may agree with the upper row, rather
+than being excluded solely because the statistics predicted the same
+word. Other lower-row slots remain diverse. In untyped next-word mode,
+repeated sequences are penalized or excluded and candidates more than
+five log-probability units below the best eligible score are omitted.
+Explicit typed prefixes are exempt from these repetition restrictions.
+The previous Gemma policies remain selectable. There is no database
+migration or rewriting of learned observations.
+
+A controlled comparison using the same model, synthetic mixed-source
+history and 70 intended-word contexts improved the first lower-row
+target score from 24 to 30 and the lower-row top-three score from 36 to
+40. Combined target coverage decreased from 45 to 43 (two losses, no
+gains). Ten 24-selection rollouts per arm reused 35.4% versus 92.6%
+of model-context tokens; median host rollout time was 209.3 versus
+193.3 ms. Repeated bigrams fell from 12 to 10 and repeated trigrams
+from one to zero, with different generated word counts. Generic and
+sometimes awkward continuations remain. The extra personal score-bonus
+variant was not selected because it reduced combined target coverage
+further. The new default addresses the demonstrated metadata/caching and
+forced-exclusion mechanisms; these tests do not establish satisfactory
+writing quality on the actual handset.
+
+A separate, visibly labelled isolated test field does not learn from
+its input or selected suggestions. Recording is explicit, in memory,
+bounded to 24 samples, and restricted to that app-owned field. It
+records the actual and previous-policy inputs, relevant candidate words,
+raw model scores, both displayed rows and taps. A tap is not proof of
+successful insertion. The report may contain private learned candidate
+words and is previewed before explicit copying; its clipboard item is
+marked sensitive to avoid keyboard clipboard-history storage. Normal
+numeric diagnostics do not contain raw text. Recording is never active
+in ordinary editors, and no data are automatically exported. Normal
+typed words and selected suggestions continue to be learned.
+
+All 262 unit tests passed. Android upgrade, original verified model
+reuse, durable learning, schema compatibility, punctuation and ordinary
+debug-copy tests passed. The emulator's actual isolated editor produced
+direct-context predictions, accepted two real lower-row selections and
+displayed a trace with the model scores and both taps. An initial
+accessibility-based test could not see the keyboard's suggestion nodes;
+the follow-up used the visible keyboard and verified the trace. The
+initial test preserved aggregate learning counts. The original emulator
+IME was restored. Physical handset quality, speed and detailed trace
+remain unverified. Evidence:
+ /data/var/keyboard-gemma-270m-test/context-isolation-20261209.
+
+## Version 0.47.0 — restore the original 0.34 Gemma prediction policy (December 8, 2026)
 
 The owner rejected the 0.46 rollback as still incoherent and slow. The
 historical conversation identifies 0.34 as the last explicitly confirmed
