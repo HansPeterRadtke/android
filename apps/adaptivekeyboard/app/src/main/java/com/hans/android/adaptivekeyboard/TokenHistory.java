@@ -14,6 +14,8 @@ public final class TokenHistory {
     private static final int WINDOW=48;
     public static final class Event {
         public final String before,next,evicted;
+        static final class DiskUndo {String evicted;}
+        DiskUndo diskUndo=new DiskUndo();
         Event(String before,String next,String evicted) {
             this.before=before;this.next=next;this.evicted=evicted;
         }
@@ -81,6 +83,11 @@ public final class TokenHistory {
         String evicted=sequence.size()==WINDOW?sequence.removeFirst():null;
         sequence.addLast(b);
         return new Event(a,b,evicted);
+    }
+    synchronized Event replay(Event event){
+        Event copy=learn(event.before,event.next);
+        if(copy!=null)copy.diskUndo=event.diskUndo;
+        return copy;
     }
     public synchronized void undo(Event event) {
         if(event==null)return;

@@ -57,7 +57,7 @@ public final class SettingsActivity extends Activity {
         catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
         String report="KontextTastatur "+version+" – Leistungsdiagnose\n"+
             "Model: LFM2.5 230M QAD Q4_0\n"+
-            "Prediction policy: personal_context_051\n"+
+            "Prediction policy: context_statistics_053\n"+
             "Android API: "+android.os.Build.VERSION.SDK_INT+"\n"+
             "CPU ABI: "+String.join(", ",android.os.Build.SUPPORTED_ABIS)+"\n"+
             "Available logical processors: "+Runtime.getRuntime().availableProcessors()+"\n"+

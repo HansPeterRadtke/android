@@ -1,6 +1,61 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.51.0 — improved personal-context prompt (December 9, 2026)
+## Current version 0.53.0 — statistical learning integrity (December 9, 2026)
+
+The owner reported that the statistical suggestions were also wrong.
+Independent tests reproduced an exact-context ranking error: ten
+observations of "go to work" and nine of "go to town" originally ranked
+work first, but eighty unrelated "drive to town" observations reversed
+the order. The repaired statistical predictor uses the lifetime counts
+and bounded recent window for the actual two-word context, with the
+existing one-word-context calculation as fallback. Older exact-context
+records without a corresponding recent window use their known lifetime
+counts until new recent observations exist. The existing next_recent
+table can store distinct two-word-context keys; schema 8 and all
+existing records remain intact. The conflicting historical test has been
+updated to expect recency from the matching context rather than an
+unrelated context.
+
+A legacy record with five selections and a zero inclusive typed count
+previously reported only one confirmed use after a new manual entry.
+Inclusive counts now start at the known lower bound, max(typed,
+selected); one manual entry correctly raises the total to six while
+keeping all five selections. No missing historical counts are invented,
+and no existing database rows are rewritten merely by upgrading.
+
+Actual authored drafts now confirm only completed words, including
+numbers. A digit no longer acts as a delimiter. A word and its token
+transition are both recorded when a final typed draft is closed, and
+both are retracted when the tracked learning event is undone. Snapshot
+replay preserves confirmation timestamps and the actual in-memory
+evictions. The disk update separately preserves its actual recent-window
+evictions and prior word timestamp for undo. The existing opt-in test
+trace includes observed candidate counts and contextual recent shares.
+
+The exact original failure and its repair were demonstrated in a host
+oracle. All 239 JVM tests passed, including six added integrity tests.
+Seven Android checks passed: statistical persistence and undo, learning,
+schema migration, diagnostic copy, opening continuation, stable context,
+and cancellation/resumption. Actual touches on the ordinary Android IME
+in a separate synthetic test database typed 123, corrected zqz to zqx,
+and closed the final asd draft. The persisted word counts were exactly
+123=1, zqx=1, asd=1, with no intermediate numeric prefixes or surviving
+zqz count. The corresponding token transitions were correct. The
+original emulator database was restored and independently fingerprinted;
+all table contents and schema were identical before and after the
+upgrade and tests.
+
+The LFM model, model store, native libraries and six-to-three
+model-score/duplicate-filter rule remain unchanged. No model download
+is necessary if the existing verified model is present. This corrects
+reproduced statistical defects; it does not establish that every
+statistical prediction is appropriate, or that the LLM matches the
+owner's writing style. No physical handset database has been accessed.
+The separate unpublished 0.52 punctuation candidate remains in its
+original worktree and is not included in this release. Evidence:
+ /data/var/keyboard-gemma-270m-test/statistical-integrity-20261209.
+
+## Version 0.51.0 — improved personal-context prompt (December 9, 2026)
 
 This is a tested incremental personalization improvement, not a claim that
 continuous writing quality is fully solved. The LFM2.5 230M QAD Q4_0

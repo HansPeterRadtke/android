@@ -355,12 +355,12 @@ public class PredictionModelTest {
         restored.undo(temporary);
         assertFalse(restored.predict("","let's","").contains("hello"));
     }
-    @Test public void latestPreviousWordHasPriorityOverGenericEarlierSentence(){
+    @Test public void latestExactContextHasPriorityOverUnrelatedRecentUses(){
         PredictionModel model=new PredictionModel();
         model.learnTyped("going","let's","we");
         model.learnTyped("start","let's","we");
         model.learnTyped("going","let's","i");
-        assertEquals("going",model.predict("","let's","we").get(0));
+        assertEquals("start",model.predict("","let's","we").get(0));
         assertTrue(model.predictPersonal("","let's","we","en").stream()
             .allMatch(w->w.equals("going")||w.equals("start")));
     }

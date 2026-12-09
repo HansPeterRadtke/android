@@ -33,12 +33,19 @@ final class TypedWordDraft {
     }
 
     boolean hasInput() {return !suffix.isEmpty();}
+    String beforeText(){return before;}
+
+    TextContext finishAt(CharSequence left,boolean atEnd,boolean selection){
+        if(!atEnd||selection){suffix="";return null;}
+        if(left!=null)observe(left.toString(),"",false);
+        return finish();
+    }
 
     TextContext finish() {
         if(!hasInput())return null;
         TextContext ctx=TextContext.fromBeforeCursor(before);
         boolean valid=!insideWord && ctx.prefix.endsWith(suffix) &&
-            PersonalNextWords.valid(ctx.prefix) && Character.isLetter(ctx.prefix.codePointAt(0));
+            PersonalNextWords.valid(ctx.prefix);
         suffix="";
         return valid?ctx:null;
     }

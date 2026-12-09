@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.51.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.53.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||!actual.contains("Prediction policy:")||
                     !actual.contains("Saved unique words:")||!actual.contains("Selected suggestion uses:")||
                     !actual.contains("Saved distinct symbol runs:")||!actual.contains("Confirmed symbol uses:")||
@@ -232,6 +232,94 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
         }finally{
             db.close();
             if(!db.awaitClosed(10000))throw new AssertionError("Fixture close timed out");
+            context.deleteDatabase(name);
+        }
+    }
+    private static long scalar(android.database.sqlite.SQLiteDatabase db,String sql,String...args){
+        try(android.database.Cursor c=db.rawQuery(sql,args)){
+            if(!c.moveToFirst())throw new AssertionError(sql);
+            return c.getLong(0);
+        }
+    }
+    private static String value(android.database.sqlite.SQLiteDatabase db,String sql,String...args){
+        try(android.database.Cursor c=db.rawQuery(sql,args)){
+            return c.moveToFirst()?c.getString(0):"";
+        }
+    }
+    private void statisticalIntegrityCheck(StringBuilder report)throws Exception{
+        android.content.Context context=getTargetContext();
+        String name="statistical-integrity-"+java.util.UUID.randomUUID()+".db";
+        LearningDatabase db=new LearningDatabase(context,name);
+        try{
+            PredictionModel live=new PredictionModel();
+            // Counted once, irrespective of whether typed or chosen.
+            for(int i=0;i<9;i++)db.persist(live.learnTyped("town","to","go"),"town",1);
+            for(int i=0;i<10;i++)db.persist(live.learnSelection("","work","to","go"),"work",1);
+            for(int i=0;i<80;i++)db.persist(live.learnTyped("town","to","drive"),"town",1);
+            if(!live.predictPersonal("","to","go","en",6).equals(Arrays.asList("work","town")))
+                throw new AssertionError("Wrong exact-context order before reopen");
+            TokenHistory tokens=new TokenHistory();
+            for(int i=0;i<48;i++){
+                db.persist(live.learnTyped("steady","choose","please"),"steady",1);
+                db.persistToken(tokens.learn("choose","steady"),1);
+            }
+            java.util.concurrent.CountDownLatch drained=new java.util.concurrent.CountDownLatch(1);
+            db.readLearningStats(stats->drained.countDown());await(drained);
+            // Simulate input before the in-memory snapshot has been loaded.
+            PredictionModel early=new PredictionModel();
+            TokenHistory earlyTokens=new TokenHistory();
+            PredictionModel.Event event=early.learnSelection("","temporary","choose","please");
+            TokenHistory.Event mark=earlyTokens.learn("choose","temporary");
+            db.persist(event,"temporary",1);db.persistToken(mark,1);
+            db.persist(event,"temporary",-1);db.persistToken(mark,-1);
+            java.util.concurrent.CountDownLatch undone=new java.util.concurrent.CountDownLatch(1);
+            db.readLearningStats(stats->undone.countDown());await(undone);
+            android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();
+            if(scalar(sql,"SELECT cnt FROM pairs WHERE prev=? AND word=?","to","town")!=89||
+                scalar(sql,"SELECT cnt FROM triples WHERE prev2=? AND prev=? AND word=?","go","to","town")!=9||
+                scalar(sql,"SELECT cnt FROM triples WHERE prev2=? AND prev=? AND word=?","go","to","work")!=10||
+                scalar(sql,"SELECT selected_cnt FROM triples WHERE prev2=? AND prev=? AND word=?","go","to","work")!=10)
+                throw new AssertionError("Incorrect pair/triple/source counts");
+            String expected=String.join("\u001f",Collections.nCopies(48,"steady"));
+            if(!expected.equals(value(sql,"SELECT history FROM next_recent WHERE prev=?","choose"))||
+               !expected.equals(value(sql,"SELECT history FROM next_recent WHERE prev=?",
+                    PredictionModel.recentContextKey("please","choose")))||
+               !expected.equals(value(sql,"SELECT history FROM token_recent WHERE prev=?","choose")))
+                throw new AssertionError("Undo failed to restore real persisted eviction");
+            if(scalar(sql,"SELECT coalesce(sum(cnt),0) FROM token_pairs WHERE prev=? AND next=?","choose","temporary")!=0)
+                throw new AssertionError("Undone token survived");
+            // Legacy totals are normalized only when touched, never by
+            // destructive migration or by dropping the selected history.
+            sql.execSQL("INSERT INTO words(token,surface,typed,selected,last_used_ms) VALUES ('customword','customword',0,5,123)");
+            PredictionModel restored=new PredictionModel();
+            db.restore(restored);
+            PredictionModel.Event manual=restored.learnTyped("customword","","");
+            db.persist(manual,"customword",1);
+            java.util.concurrent.CountDownLatch updated=new java.util.concurrent.CountDownLatch(1);
+            db.readLearningStats(stats->updated.countDown());await(updated);
+            if(scalar(sql,"SELECT typed FROM words WHERE token='customword'")!=6||
+               scalar(sql,"SELECT selected FROM words WHERE token='customword'")!=5)
+                throw new AssertionError("Legacy confirmed counts wrong");
+            db.persist(manual,"customword",-1);
+            java.util.concurrent.CountDownLatch finalWrite=new java.util.concurrent.CountDownLatch(1);
+            db.readLearningStats(stats->finalWrite.countDown());await(finalWrite);
+            if(scalar(sql,"SELECT typed FROM words WHERE token='customword'")!=5||
+               scalar(sql,"SELECT selected FROM words WHERE token='customword'")!=5||
+               scalar(sql,"SELECT last_used_ms FROM words WHERE token='customword'")!=123)
+                throw new AssertionError("Legacy count/timestamp undo wrong");
+            db.close();if(!db.awaitClosed(10000))throw new AssertionError("Close timed out");
+            db=new LearningDatabase(context,name);
+            PredictionModel reopened=new PredictionModel();
+            java.util.concurrent.CountDownLatch loaded=new java.util.concurrent.CountDownLatch(1);
+            db.restoreAsync(reopened,loaded::countDown);await(loaded);
+            if(!reopened.predictPersonal("","to","go","en",6).equals(Arrays.asList("work","town")))
+                throw new AssertionError("Wrong exact-context ordering after reopen");
+            GemmaPrompt.Evidence ev=reopened.gemmaEvidence("","to","go","en").get(0);
+            if(!"work".equals(ev.word)||ev.triple!=10||ev.selected!=10||ev.recent<=.9)
+                throw new AssertionError("Wrong restored evidence sent to prompt");
+            report.append("PASS: exact-context frequency and recency survive reopen; unrelated context cannot reverse ranking. Legacy inclusive counts, selected/manual provenance, timestamp undo, and real persisted recent-window eviction restored.\\n".replace("\\n","\n"));
+        }finally{
+            db.close();if(!db.awaitClosed(10000))throw new AssertionError("Fixture close timed out");
             context.deleteDatabase(name);
         }
     }
@@ -424,6 +512,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
+            if(args!=null&&"true".equals(args.getString("statistics_only"))){
+                statisticalIntegrityCheck(report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("source_migration_only"))){
                 sourceMigrationCheck(report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;

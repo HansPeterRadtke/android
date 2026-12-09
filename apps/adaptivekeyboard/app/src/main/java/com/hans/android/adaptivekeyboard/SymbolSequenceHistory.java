@@ -10,6 +10,9 @@ final class SymbolSequenceHistory {
     private String lastAfterTail="";
 
     void clear() {lastEvent=null;lastAfterTail="";}
+    void rebind(java.util.Map<TokenHistory.Event,TokenHistory.Event> replayed){
+        if(lastEvent!=null)lastEvent=replayed.getOrDefault(lastEvent,lastEvent);
+    }
     private static String tail(String s) {
         return s.substring(Math.max(0,s.length()-100));
     }

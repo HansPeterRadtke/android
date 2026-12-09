@@ -153,11 +153,11 @@ public final class LearningDatabase extends SQLiteOpenHelper {
                 }
                 java.util.ArrayDeque<String> history=TokenHistory.decode(prior);
                 if(delta>0) {
-                    if(history.size()>=48)history.removeFirst();
+                    event.diskUndo.evicted=history.size()>=48?history.removeFirst():null;
                     history.addLast(event.next);
                 } else if(!history.isEmpty() && event.next.equals(history.peekLast())) {
                     history.removeLast();
-                    if(TokenHistory.valid(event.evicted))history.addFirst(event.evicted);
+                    if(TokenHistory.valid(event.diskUndo.evicted))history.addFirst(event.diskUndo.evicted);
                 }
                 if(history.isEmpty())
                     db.delete("token_recent","prev=?",new String[]{event.before});
@@ -188,14 +188,22 @@ public final class LearningDatabase extends SQLiteOpenHelper {
             d.beginTransaction();
             try {
                 d.execSQL("INSERT OR IGNORE INTO words(token,surface,typed,selected) VALUES (?,?,0,0)",new Object[]{e.word,surface});
-                d.execSQL("UPDATE words SET surface=?, typed=max(0,typed+?),selected=max(0,selected+?),last_used_ms=? WHERE token=?",
-                    new Object[]{surface,delta,e.selected ? delta : 0,delta>0?e.timestamp:0,e.word});
+                if(delta>0)try(Cursor c=d.rawQuery("SELECT last_used_ms FROM words WHERE token=?",new String[]{e.word})){
+                    if(c.moveToFirst())e.diskUndo.previousLastUsedMs=c.getLong(0);
+                }
+                d.execSQL("UPDATE words SET surface=?, typed=max(0,max(typed,selected)+?),selected=max(0,selected+?),last_used_ms=CASE WHEN ?>0 THEN ? WHEN last_used_ms=? THEN ? ELSE last_used_ms END WHERE token=?",
+                    new Object[]{surface,delta,e.selected ? delta : 0,delta,e.timestamp,e.timestamp,e.diskUndo.previousLastUsedMs,e.word});
                 if (!e.previous.isEmpty()) {
                     incrementTransition(d,"pairs",new String[]{"prev","word"},new String[]{e.previous,e.word},delta,e.selected);
-                    updateRecent(d,e.previous,e.word,delta,e.oldestEvicted);
+                    String evicted=updateRecent(d,e.previous,e.word,delta,e.diskUndo.pairEvicted);
+                    if(delta>0)e.diskUndo.pairEvicted=evicted;
                 }
-                if (!e.beforePrevious.isEmpty() && !e.previous.isEmpty())
+                if (!e.beforePrevious.isEmpty() && !e.previous.isEmpty()){
                     incrementTransition(d,"triples",new String[]{"prev2","prev","word"},new String[]{e.beforePrevious,e.previous,e.word},delta,e.selected);
+                    String evicted=updateRecent(d,PredictionModel.recentContextKey(e.beforePrevious,e.previous),
+                        e.word,delta,e.diskUndo.contextEvicted);
+                    if(delta>0)e.diskUndo.contextEvicted=evicted;
+                }
                 if (e.selected && !e.prefix.isEmpty()) {
                     for (int length=1; length<=e.prefix.length();length++) {
                         String part=e.prefix.substring(0,length);
@@ -208,16 +216,21 @@ public final class LearningDatabase extends SQLiteOpenHelper {
             } finally { d.endTransaction(); }
         });
     }
-    private static void updateRecent(SQLiteDatabase db,String previous,String word,int delta,String evicted) {
+    private static String updateRecent(SQLiteDatabase db,String previous,String word,int delta,String evicted) {
         String stored="";
         try (Cursor c=db.rawQuery("SELECT history FROM next_recent WHERE prev=?",
                                    new String[]{previous})) {
             if(c.moveToFirst())stored=c.getString(0);
         }
-        String next=PersonalNextWords.updated(stored,word,delta,evicted);
+        java.util.ArrayDeque<String> history=PersonalNextWords.decode(stored);
+        String removed=null;
+        if(delta>0)removed=PersonalNextWords.append(history,word);
+        else if(delta<0)PersonalNextWords.undoLast(history,word,evicted);
+        String next=PersonalNextWords.encode(history);
         if(next.isEmpty())db.delete("next_recent","prev=?",new String[]{previous});
         else db.execSQL("INSERT OR REPLACE INTO next_recent(prev,history) VALUES (?,?)",
                         new Object[]{previous,next});
+        return removed;
     }
     private static void incrementChoice(SQLiteDatabase db,String[] values,int delta,long timestamp) {
         increment(db,"choices",new String[]{"prev2","prev","prefix","word"},values,delta);

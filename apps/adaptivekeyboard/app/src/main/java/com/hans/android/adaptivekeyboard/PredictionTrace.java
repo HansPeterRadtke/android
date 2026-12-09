@@ -36,7 +36,12 @@ final class PredictionTrace {
             .append("\nActual model input: ").append(quoted(actual.prompt))
             .append("\nCandidate words: ").append(actual.candidates)
             .append("\nStatistics ranked: ").append(upper)
-            .append("\nModel scores: ");
+            .append("\nObserved candidate counts (confirmed/selected/pair/exact triple/recent share): ");
+        for(GemmaPrompt.Evidence item:actual.evidence)b.append(quoted(item.word)).append('=')
+            .append(item.typed).append('/').append(item.selected).append('/').append(item.pair)
+            .append('/').append(item.triple).append('/')
+            .append(String.format(Locale.ROOT,"%.4f",item.recent)).append("; ");
+        b.append("\nModel scores: ");
         for(GemmaPrompt.ScoredWord w:raw)b.append(quoted(w.word)).append('=')
             .append(String.format(Locale.ROOT,"%.4f",w.logProbability)).append("; ");
         b.append("\nModel ranked: ").append(lower).append("\nDisplayed positions: ").append(visible);

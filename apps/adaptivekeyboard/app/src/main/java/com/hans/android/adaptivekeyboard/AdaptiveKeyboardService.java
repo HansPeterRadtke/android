@@ -111,6 +111,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     private Runnable pendingHeavyInstall;
     private final java.util.ArrayList<java.util.function.Consumer<PredictionModel>>
         modelCatchup=new java.util.ArrayList<>();
+    private final java.util.IdentityHashMap<PredictionModel.Event,PredictionModel.Event> replayedWords=
+        new java.util.IdentityHashMap<>();
     private LearningDatabase database;
     private LinearLayout root, suggestionRow, toolbar, keys, panel, secondSuggestionRow;
     private FrameLayout detailFrame;
@@ -162,6 +164,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     private String spacingPendingSymbol="";
     private TextContext savedDraftContext;
     private PredictionModel.Event savedDraftEvent;
+    private TokenHistory.Event savedDraftTokenEvent,recentTokenEvent;
     private PredictionModel.Event recentEvent;
     private String recentSurface="";
     private long recentAt=0;
@@ -182,9 +185,12 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 new java.util.IdentityHashMap<>();
             for(TokenChange change:tokenCatchup) {
                 if(change.delta>0)replayed.put(change.event,
-                    loadedTokens.learn(change.event.before,change.event.next));
+                    loadedTokens.replay(change.event));
                 else loadedTokens.undo(replayed.get(change.event));
             }
+            savedDraftTokenEvent=replayed.getOrDefault(savedDraftTokenEvent,savedDraftTokenEvent);
+            recentTokenEvent=replayed.getOrDefault(recentTokenEvent,recentTokenEvent);
+            symbolRun.rebind(replayed);
             tokenCatchup.clear();
             tokenHistory=loadedTokens;tokenHistoryReady=true;
             refreshSuggestions();
@@ -198,8 +204,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             CommonLexiconCase.seed(ownerHistory);
             handler.post(() -> {
                 if(active!=this)return;
-                for(java.util.function.Consumer<PredictionModel> event:modelCatchup)
-                    event.accept(ownerHistory);
+                replayLearning(ownerHistory);
                 modelCatchup.clear();
                 modelCatchupEnabled=false;
                 predictions=ownerHistory;
@@ -266,8 +271,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                     modelCatchup.clear();
                     database.restoreAsync(readyPredictor,() -> handler.post(() -> {
                         if(active!=this)return;
-                        for(java.util.function.Consumer<PredictionModel> action:modelCatchup)
-                            action.accept(readyPredictor);
+                        replayLearning(readyPredictor);
                         modelCatchup.clear();modelCatchupEnabled=false;
                         predictions=readyPredictor;
                         refreshSuggestions();
@@ -626,7 +630,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     }
     private boolean typingSensitive() {return gifField==null && sensitive;}
     private void clearSavedDraft() {
-        savedDraftEvent=null;savedDraftContext=null;
+        savedDraftEvent=null;savedDraftContext=null;savedDraftTokenEvent=null;
     }
     private PredictionModel.Event saveTyped(TextContext word) {
         PredictionModel.Event event=predictions.learnTyped(word.prefix,word.previous,word.beforePrevious);
@@ -635,10 +639,12 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         return event;
     }
     private void finishTypedDraft() {
+        String before=draft.beforeText();
         TextContext word=draft.finish();
         if(word!=null && learnsMessageText()) {
             savedDraftEvent=saveTyped(word);
             savedDraftContext=word;
+            savedDraftTokenEvent=rememberToken(personalPreviousToken(before),word.prefix);
         }
     }
     private void editorCleared() {
@@ -654,6 +660,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             predictions.undo(savedDraftEvent);
             catchupUndo(savedDraftEvent);
             database.persist(savedDraftEvent,savedDraftContext.prefix,-1);
+            undoToken(savedDraftTokenEvent);
             draft.resume(left.toString(),savedDraftContext);
         }
         clearSavedDraft();
@@ -807,8 +814,14 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         database.persistToken(event,delta);
         if(!tokenHistoryReady)tokenCatchup.add(new TokenChange(event,delta));
     }
-    private void rememberToken(String preceding,String next) {
-        persistTokenChange(tokenHistory.learn(preceding,next),1);
+    private TokenHistory.Event rememberToken(String preceding,String next) {
+        TokenHistory.Event event=tokenHistory.learn(preceding,next);
+        persistTokenChange(event,1);
+        return event;
+    }
+    private void undoToken(TokenHistory.Event event){
+        if(event==null)return;
+        tokenHistory.undo(event);persistTokenChange(event,-1);
     }
     private void showEditorShortcuts(int revision) {
         if(secondSuggestionRow==null || revision!=predictionRevision)return;
@@ -1019,7 +1032,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                                 KeyboardLayoutPolicy.predictsIn(mode)){
                                 updateLlmRow(lower,revision);
                                 if(traceTicket>=0&&isolatedQualityField()&&lastCandidateRevision==revision)
-                                    PredictionTrace.record(traceTicket,revision,"personal_context_051",
+                                    PredictionTrace.record(traceTicket,revision,"context_statistics_053",
                                         localModelRequest,statistical,generated,lower,
                                         Arrays.asList(visibleWords.clone()),metrics);
                                 if(!lower.isEmpty()&&metrics[4]>0&&lastCandidateRevision==revision){
@@ -1182,7 +1195,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             TokenHistory.Context tokens=TokenHistory.context(predictionBefore);
             // A selected word after punctuation is learned as a continuation
             // of that mark, not of the earlier lexical word.
-            rememberToken(TokenHistory.isSymbol(tokens.prefix)?tokens.prefix:tokens.previous,chosen);
+            recentTokenEvent=rememberToken(TokenHistory.isSymbol(tokens.prefix)?tokens.prefix:tokens.previous,chosen);
             recentEvent=event;recentSurface=chosen;recentAt=System.currentTimeMillis();
         }
         shiftController.consumeSuggestion();
@@ -1455,12 +1468,12 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         }
     }
     private void enterCharacter(String text) {
-        if(Character.isLetter(text.codePointAt(0)) || "'".equals(text) || "’".equals(text))
+        if(Character.isLetterOrDigit(text.codePointAt(0)) || "'".equals(text) || "’".equals(text))
             enterLetter(text);
         else enterDelimiter(text);
     }
     /** A literal letter follows a selected suggestion with exactly one space.
-     * The same spacing policy is used for digits in enterDelimiter. Symbols
+     * The same authored-word path handles digits. Symbols
      * (including apostrophes) never acquire an implicit leading space.
      */
     private void enterLetter(String letter) {
@@ -1502,7 +1515,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         long committedNs=android.os.SystemClock.elapsedRealtimeNanos()-startedNs;
         uiCommitTotalNs+=committedNs;uiCommitMaxNs=Math.max(uiCommitMaxNs,committedNs);
         recentEvent=null;
-        if(!letter.equals("'")&&!letter.equals("’")) {
+        if(Character.isLetter(letter.codePointAt(0))) {
             shiftController.consumeLetter();
             if(gifField==null && info!=null && EditorPolicy.allowsAutoShift(editorKind) &&
                 (info.inputType & InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)!=0)
@@ -1512,18 +1525,24 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         refreshSuggestions();
         recordInputTime(startedNs);
     }
+    private void replayLearning(PredictionModel target){
+        replayedWords.clear();
+        for(java.util.function.Consumer<PredictionModel> action:modelCatchup)action.accept(target);
+        savedDraftEvent=replayedWords.getOrDefault(savedDraftEvent,savedDraftEvent);
+        recentEvent=replayedWords.getOrDefault(recentEvent,recentEvent);
+        replayedWords.clear();
+    }
     private void catchupTyped(PredictionModel.Event event,String surface) {
         if(modelCatchupEnabled && event!=null)
-            modelCatchup.add(model -> model.learnTyped(surface,event.previous,event.beforePrevious));
+            modelCatchup.add(model -> replayedWords.put(event,model.replay(event,surface)));
     }
     private void catchupChoice(PredictionModel.Event event,String surface) {
         if(modelCatchupEnabled && event!=null)
-            modelCatchup.add(model -> model.learnSelection(event.prefix,surface,
-                event.previous,event.beforePrevious));
+            modelCatchup.add(model -> replayedWords.put(event,model.replay(event,surface)));
     }
     private void catchupUndo(PredictionModel.Event event) {
         if(modelCatchupEnabled && event!=null)
-            modelCatchup.add(model -> model.undo(event));
+            modelCatchup.add(model -> model.undo(replayedWords.getOrDefault(event,event)));
     }
     private void recordInputTime(long startedNs) {
         long nanos=android.os.SystemClock.elapsedRealtimeNanos()-startedNs;
@@ -1540,84 +1559,82 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     }
     private void enterDelimiter(String symbol) {
         if(gifField!=null && symbol.equals("\n")) {searchGif();return;}
+        if(symbol.codePointCount(0,symbol.length())==1&&Character.isDigit(symbol.codePointAt(0))){
+            enterLetter(symbol);return;
+        }
         InputConnection ic=typingConnection();if(ic==null)return;
         CharSequence before=ic.getTextBeforeCursor(500,0);
         String left=before==null?"":before.toString();
+        final boolean learn=learnsMessageText();
         final boolean alreadyConfirmed=selectionSpacing.matches(left);
-        // Digits use the same deferred boundary as literal letters. Unlike
-        // punctuation, a number typed after a chosen word starts a new token.
-        boolean numberKey=symbol.codePointCount(0,symbol.length())==1 &&
-            Character.isDigit(symbol.codePointAt(0));
-        CharSequence selection=numberKey?ic.getSelectedText(0):null;
-        String insertion=numberKey?selectionSpacing.manualCharacter(left,symbol,
-            selection!=null && selection.length()>0):symbol;
-        boolean addedNumberSpace=numberKey && !symbol.equals(insertion);
+        TextContext authored=null;
+        if(learn){
+            CharSequence selected=ic.getSelectedText(0);
+            authored=draft.finishAt(before,isAtWordEnd(ic),selected!=null&&selected.length()>0);
+            if(alreadyConfirmed||TypedWordDraft.same(savedDraftContext,authored))authored=null;
+        }
         if(" ".equals(symbol)) {
-            if(learnsMessageText() && !spacingPendingSymbol.isEmpty())
+            if(learn && !spacingPendingSymbol.isEmpty())
                 database.recordSpacing("after_symbol",spacingPendingSymbol,true);
-            if(learnsMessageText() && selectionSpacing.pendingWord(left))
+            if(learn && selectionSpacing.pendingWord(left))
                 database.recordSpacing("manual_after_suggestion","word",true);
-            if(learnsMessageText() && left.endsWith(" "))
+            if(learn && left.endsWith(" "))
                 database.recordSpacing("manual_extra_space","word",true);
             spacingPendingSymbol="";
             selectionSpacing.clear();
         } else if("\n".equals(symbol)) {
             spacingPendingSymbol="";selectionSpacing.clear();
         }
-        TextContext c=TextContext.fromBeforeCursor(before);
-        if(learnsMessageText()) {
-            TextContext authored=draft.finish();
-            if((before==null || before.length()==0) && authored!=null)c=authored;
-            CharSequence selected=ic.getSelectedText(0);
-            if(!c.prefix.isEmpty() && isAtWordEnd(ic) && (selected==null || selected.length()==0) &&
-                !alreadyConfirmed && !TypedWordDraft.same(savedDraftContext,c)) {
-                recentEvent=saveTyped(c);recentSurface=c.prefix;recentAt=System.currentTimeMillis();
-                if(recentEvent!=null && before!=null)rememberToken(personalPreviousToken(before.toString()),c.prefix);
-            }
-            clearSavedDraft();draft.separator(before,insertion);
-        }
+        boolean inserted;
         if(symbol.equals("\n")) {
             symbolRun.clear();
-            int action=info==null?0:(info.imeOptions & EditorInfo.IME_MASK_ACTION);
+            int action=info==null?0:info.imeOptions & EditorInfo.IME_MASK_ACTION;
             boolean multiline=info!=null&&(info.inputType&InputType.TYPE_TEXT_FLAG_MULTI_LINE)!=0;
-            if(action!=EditorInfo.IME_ACTION_NONE && action!=EditorInfo.IME_ACTION_UNSPECIFIED && !multiline) {
-                ic.performEditorAction(action);
-            } else ic.commitText("\n",1);
-            updateAutoShiftFromText((before==null?"":before.toString())+"\n");
+            if(action!=EditorInfo.IME_ACTION_NONE && action!=EditorInfo.IME_ACTION_UNSPECIFIED && !multiline)
+                inserted=ic.performEditorAction(action);
+            else inserted=ic.commitText("\n",1);
         } else {
-            // A spacebar tap must always insert a space, including after another space.
-            // Suggestions already handle their own trailing-space policy.
-            // Ordinary keys emit exactly their chosen character. In particular,
-            // punctuation must not silently delete spaces the user typed.
-            boolean inserted=ic.commitText(insertion,1);
-            if(inserted && addedNumberSpace && learnsMessageText())
-                database.recordSpacing("typed_after_suggestion","word",true);
-            if(inserted && TokenHistory.isSymbol(symbol)) {
-                if(learnsMessageText()) {
-                    if(GrammarTokens.activeSymbol(left).isEmpty() && !left.isEmpty())
-                        database.recordSpacing("before_symbol",symbol,
-                            Character.isWhitespace(left.charAt(left.length()-1)));
-                    symbolRun.append(left,symbol,tokenHistory,this::persistTokenChange);
-                }
-                selectionSpacing.committedSymbol(left,symbol,0);
-                spacingPendingSymbol=GrammarTokens.activeSymbol(left+symbol);
-            } else {
-                symbolRun.clear();
-                if(!" ".equals(symbol)) {selectionSpacing.clear();spacingPendingSymbol="";}
-            }
-            // Use the actual committed text, including a deferred number boundary.
-            updateAutoShiftFromText(left+insertion);
+            // Preserve literal spacing and punctuation. No automatic
+            // deletion of spaces that the user explicitly typed.
+            inserted=ic.commitText(symbol,1);
         }
+        if(!inserted){
+            if(learn&&authored!=null)draft.resume(left,authored);
+            return;
+        }
+        if(learn){
+            if(authored!=null){
+                recentEvent=saveTyped(authored);recentSurface=authored.prefix;
+                recentAt=System.currentTimeMillis();
+                recentTokenEvent=rememberToken(personalPreviousToken(left.isEmpty()?draft.beforeText():left),authored.prefix);
+            }
+            clearSavedDraft();draft.separator(before,symbol);
+        }
+        if(TokenHistory.isSymbol(symbol)){
+            if(learn){
+                if(GrammarTokens.activeSymbol(left).isEmpty() && !left.isEmpty())
+                    database.recordSpacing("before_symbol",symbol,Character.isWhitespace(left.charAt(left.length()-1)));
+                symbolRun.append(left,symbol,tokenHistory,this::persistTokenChange);
+            }
+            selectionSpacing.committedSymbol(left,symbol,0);
+            spacingPendingSymbol=GrammarTokens.activeSymbol(left+symbol);
+        }else{
+            symbolRun.clear();
+            if(!" ".equals(symbol)){selectionSpacing.clear();spacingPendingSymbol="";}
+        }
+        updateAutoShiftFromText(left+symbol);
         String nextMode=KeyboardLayoutPolicy.afterDelimiter(mode,symbol);
-        if(!nextMode.equals(mode)) {
-            mode=nextMode;
-            renderKeyboard();
+        if(!nextMode.equals(mode)){
+            mode=nextMode;renderKeyboard();
         }
         refreshSuggestions();
     }
     private boolean isAtWordEnd(InputConnection ic) {
-        CharSequence after=ic.getTextAfterCursor(1,0);
-        return after==null || after.length()==0 || !Character.isLetter(after.charAt(0));
+        CharSequence after=ic.getTextAfterCursor(2,0);
+        if(after==null||after.length()==0)return true;
+        int cp=Character.codePointAt(after,0),type=Character.getType(cp);
+        return !Character.isLetterOrDigit(cp)&&type!=Character.NON_SPACING_MARK&&
+            type!=Character.COMBINING_SPACING_MARK&&cp!='\''&&cp!='’';
     }
     private void backspace() {
         selectionSpacing.clear();spacingPendingSymbol="";
@@ -1639,13 +1656,15 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             boolean deletingFromConfirmedWord = recentEvent!=null &&
                 System.currentTimeMillis()-recentAt<3500 && !typingSensitive() && !privateMode &&
                 !recentSurface.isEmpty() && before.toString().endsWith(recentSurface);
-            if(deletingFromConfirmedWord) {
+            boolean deleted=ic.deleteSurroundingText(1,0);
+            if(deleted&&deletingFromConfirmedWord) {
                 predictions.undo(recentEvent);
                 catchupUndo(recentEvent);
                 database.persist(recentEvent,recentSurface,-1);
+                undoToken(recentTokenEvent);
+                recentEvent=null;recentTokenEvent=null;
             }
-            if (deletingFromConfirmedWord) recentEvent=null;
-            if(ic.deleteSurroundingText(1,0) && learnsMessageText())
+            if(deleted&&learnsMessageText())
                 symbolRun.afterBackspace(before.toString(),tokenHistory,this::persistTokenChange);
             else symbolRun.clear();
         } else if(gifField==null) {

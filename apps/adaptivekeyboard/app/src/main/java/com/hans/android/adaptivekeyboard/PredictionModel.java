@@ -34,11 +34,19 @@ public final class PredictionModel {
         public final String word, previous, beforePrevious, prefix;
         public final boolean selected;
         public final long timestamp;
-        public final String oldestEvicted;
+        public final String oldestEvicted,oldestContextEvicted;
+        final long previousLastUsedMs;
+        static final class DiskUndo {
+            String pairEvicted,contextEvicted;
+            long previousLastUsedMs;
+        }
+        DiskUndo diskUndo=new DiskUndo();
         private Event(String word,String previous,String beforePrevious,String prefix,boolean selected,
-                      long timestamp,String oldestEvicted) {
+                      long timestamp,String oldestEvicted,String oldestContextEvicted,long previousLastUsedMs) {
             this.word=word;this.previous=previous;this.beforePrevious=beforePrevious;this.prefix=prefix;
             this.selected=selected;this.timestamp=timestamp;this.oldestEvicted=oldestEvicted;
+            this.oldestContextEvicted=oldestContextEvicted;
+            this.previousLastUsedMs=previousLastUsedMs;
         }
     }
     public static final class Rejection {
@@ -82,6 +90,7 @@ public final class PredictionModel {
     }
     private static String norm(String w) {return TextContext.normalize(w);}
     private static String key(String...parts) {return String.join("\u0001",parts);}
+    static String recentContextKey(String b,String a){return key(b,a);}
     private static int get(Map<String,Integer> table,String k) {return table.getOrDefault(k,0);}
     private static void adjust(Map<String,Integer> m,String k,int delta) {
         int value=Math.max(0,get(m,k)+delta);
@@ -116,6 +125,9 @@ public final class PredictionModel {
         return learn(chosen,prev,prev2,typedPrefix,true);
     }
     private Event learn(String raw,String prev,String prev2,String pref,boolean selected) {
+        return learn(raw,prev,prev2,pref,selected,System.currentTimeMillis());
+    }
+    private Event learn(String raw,String prev,String prev2,String pref,boolean selected,long now) {
         cachedLegacyOpenings=null;
         String word=norm(raw),a=norm(prev),b=norm(prev2),prefix=norm(pref);
         if(!PersonalNextWords.valid(raw))return null;
@@ -127,11 +139,13 @@ public final class PredictionModel {
         // Explicit user confirmation wins over dictionary spelling and noun casing.
         w.surface=raw;
         commonPrefixCache.clear();
-        long now=System.currentTimeMillis();
+        long previousLastUsed=w.lastUsedMs;
         w.lastUsedMs=now;
-        w.typed++;learnedKeys.add(word);
+        // Old databases can contain selected-only counts. The inclusive
+        // total is at least the number of selected uses, never less.
+        w.typed=Math.max(w.typed,w.selected)+1;learnedKeys.add(word);
         if(selected)w.selected++;
-        String evicted=null;
+        String evicted=null,contextEvicted=null;
         if(!a.isEmpty()) {
             adjust(pairs,key(a,word),1);
             rememberNext(a,b,word);
@@ -141,9 +155,16 @@ public final class PredictionModel {
         if(!b.isEmpty()&&!a.isEmpty()) {
             adjust(triples,key(b,a,word),1);
             adjust(pairWithContext,key(a,word),1);
+            contextEvicted=PersonalNextWords.append(recentByPrevious.computeIfAbsent(
+                recentContextKey(b,a),k->new java.util.ArrayDeque<>(PersonalNextWords.WINDOW)),word);
         }
         if(selected&&!prefix.isEmpty())updateChoices(b,a,prefix,word,1,now);
-        return new Event(word,a,b,prefix,selected,now,evicted);
+        return new Event(word,a,b,prefix,selected,now,evicted,contextEvicted,previousLastUsed);
+    }
+    synchronized Event replay(Event event,String surface){
+        Event copy=learn(surface,event.previous,event.beforePrevious,event.prefix,event.selected,event.timestamp);
+        if(copy!=null)copy.diskUndo=event.diskUndo;
+        return copy;
     }
     private void rememberNext(String a,String b,String word) {
         if(a.isEmpty())return;
@@ -180,7 +201,7 @@ public final class PredictionModel {
         if(w!=null){
             w.typed=Math.max(0,w.typed-1);
             if(e.selected)w.selected=Math.max(0,w.selected-1);
-            w.lastUsedMs=0;
+            if(w.lastUsedMs==e.timestamp)w.lastUsedMs=e.previousLastUsedMs;
             if(w.typed==0&&w.selected==0)learnedKeys.remove(e.word);
             if(w.typed==0 && w.selected==0 && w.baseRank==UNKNOWN_RANK){words.remove(e.word);indexDirty=true;}
         }
@@ -193,6 +214,8 @@ public final class PredictionModel {
             }
         }
         if(!e.beforePrevious.isEmpty()&&!e.previous.isEmpty()) {
+            PersonalNextWords.undoLast(recentByPrevious.get(recentContextKey(e.beforePrevious,e.previous)),
+                e.word,e.oldestContextEvicted);
             adjust(triples,key(e.beforePrevious,e.previous,e.word),-1);
             adjust(pairWithContext,key(e.previous,e.word),-1);
             if(get(triples,key(e.beforePrevious,e.previous,e.word))==0) {
@@ -212,7 +235,7 @@ public final class PredictionModel {
         Word w=words.get(k);
         if(w==null){w=new Word(surface);words.put(k,w);indexDirty=true;}
         commonPrefixCache.clear();
-        w.surface=surface;w.typed=Math.max(0,typed);w.selected=Math.max(0,selected);
+        w.surface=surface;w.typed=Math.max(0,Math.max(typed,selected));w.selected=Math.max(0,selected);
         w.lastUsedMs=Math.max(0,lastUsedMs);
         if(w.typed>0||w.selected>0)learnedKeys.add(k);else learnedKeys.remove(k);
     }
@@ -341,6 +364,12 @@ public final class PredictionModel {
         java.util.ArrayDeque<String> recent=recentByPrevious.get(a);
         Map<String,Double> recentShares=PersonalNextWords.recentShares(recent);
         int observations=recent==null?0:recent.size();
+        int contextTotal=0;
+        if(!b.isEmpty())for(String word:nextByTwoPrevious.getOrDefault(key(b,a),Collections.emptySet()))
+            contextTotal+=get(triples,key(b,a,word));
+        java.util.ArrayDeque<String> contextRecent=b.isEmpty()?null:recentByPrevious.get(recentContextKey(b,a));
+        Map<String,Double> contextShares=PersonalNextWords.recentShares(contextRecent);
+        int contextObservations=contextRecent==null?0:contextRecent.size();
         class Ranked {
             final String word;
             final double score;
@@ -354,10 +383,12 @@ public final class PredictionModel {
             if(count<=0 || (wholePhrase && !b.isEmpty() && match==0) || onlyOtherContext(a,b,word,count,match))continue;
             double score=PersonalNextWords.score(count,countTotal,
                 recentShares.getOrDefault(word,0.0),observations);
-            if(!b.isEmpty()) {
-                // An observed longer context is more specific than a frequent
-                // continuation of the last word in a different sentence.
-                if(match>0)score+=1.0+Math.log1p(match);
+            if(match>0&&contextTotal>0) {
+                // All comparisons between exact-context candidates use
+                // only that context. Unrelated recent uses of the same
+                // preceding word cannot reverse this distribution.
+                score=1.0+PersonalNextWords.score(match,contextTotal,
+                    contextShares.getOrDefault(word,0.0),contextObservations);
             }
             results.add(new Ranked(word,score));
         }
@@ -366,7 +397,9 @@ public final class PredictionModel {
         results.sort((x,y)->{
             int order=Double.compare(y.score,x.score);
             if(order!=0)return order;
-            int lifetime=Integer.compare(get(pairs,key(contextKey,y.word)),get(pairs,key(contextKey,x.word)));
+            int tx=get(triples,key(b,contextKey,x.word)),ty=get(triples,key(b,contextKey,y.word));
+            int lifetime=tx>0&&ty>0?Integer.compare(ty,tx):
+                Integer.compare(get(pairs,key(contextKey,y.word)),get(pairs,key(contextKey,x.word)));
             return lifetime!=0?lifetime:x.word.compareTo(y.word);
         });
         List<String> out=new ArrayList<>(Math.min(limit,results.size()));
@@ -535,6 +568,8 @@ public final class PredictionModel {
         String prefix=norm(rawPrefix),a=norm(prev),b=norm(prev2);
         String previous=a.isEmpty()&&b.isEmpty()?SENTENCE_START:a;
         Map<String,Double> recency=PersonalNextWords.recentShares(recentByPrevious.get(previous));
+        Map<String,Double> exactRecency=b.isEmpty()?Collections.emptyMap():
+            PersonalNextWords.recentShares(recentByPrevious.get(recentContextKey(b,previous)));
         LinkedHashMap<String,GemmaPrompt.Evidence> out=new LinkedHashMap<>();
         java.util.function.Consumer<String> add=word->{
             String key=norm(word);Word w=words.get(key);
@@ -544,7 +579,8 @@ public final class PredictionModel {
             if(!PersonalNextWords.valid(surface))return;
             int choice=get(choices,key(b,previous,prefix,key))+get(choices,key("","",prefix,key));
             out.putIfAbsent(key,new GemmaPrompt.Evidence(surface,w==null?0:w.typed,
-                w==null?0:w.selected,pair,triple,choice,recency.getOrDefault(key,0.0)));
+                w==null?0:w.selected,pair,triple,choice,
+                (triple>0?exactRecency:recency).getOrDefault(key,0.0)));
         };
         // Same ordering as the six actual personal slots, including old DB
         // opening backfill. Additional exact prefix matches supply evidence
