@@ -31,16 +31,6 @@ final class SuggestionSlots {
         while(out.size()<COUNT)out.add("");
         return out;
     }
-    /** The two rows may agree on their best candidate. The direct ranker
-     * has already removed cross-row duplicates from the other LLM slots. */
-    static List<String> composeIndependent(List<String> statistics,List<String> llm) {
-        List<String> out=new ArrayList<>(COUNT);
-        append(out,new HashSet<>(),statistics,ROW_COUNT);
-        while(out.size()<ROW_COUNT)out.add("");
-        append(out,new HashSet<>(),llm,COUNT);
-        while(out.size()<COUNT)out.add("");
-        return out;
-    }
     private static void append(List<String> out,Set<String> seen,List<String> candidates,int limit) {
         for(String word:candidates) {
             if(out.size()>=limit)break;

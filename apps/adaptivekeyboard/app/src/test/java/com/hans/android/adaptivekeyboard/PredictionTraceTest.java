@@ -10,8 +10,8 @@ public final class PredictionTraceTest {
     private void record(long ticket,int n,String text){
         GemmaPrompt.Request original=GemmaPrompt.request(text,"",Arrays.asList(
             new GemmaPrompt.Evidence("candidate",4,2,2,0,0,0)),Collections.emptyList());
-        GemmaPrompt.Request actual=ContextPrediction.prepare(original,"en");
-        PredictionTrace.record(ticket,n,"direct_context",original,actual,Arrays.asList("candidate"),
+        GemmaPrompt.Request actual=original;
+        PredictionTrace.record(ticket,n,"original_036",actual,Arrays.asList("candidate"),
             Arrays.asList(new GemmaPrompt.ScoredWord("candidate",-2)),Arrays.asList("candidate"),
             Arrays.asList("","candidate","","","candidate",""),new long[11]);
     }
@@ -28,8 +28,8 @@ public final class PredictionTraceTest {
         PredictionTrace.tap(current,4,4,"candidate");
         String report=PredictionTrace.stopAndReport();
         assertTrue(report.contains("Captured records: 1"));
-        assertTrue(report.contains("Actual model input: \"test text\""));
-        assertTrue(report.contains("Previous-policy input:"));
+        assertTrue(report.contains("Text: test text\""));
+        assertTrue(report.contains("Previously used candidate words and frequencies:"));
         assertTrue(report.contains("Tapped position 4: \"candidate\""));
         assertFalse(report.contains("never recorded"));
         assertFalse(report.contains("outside editor"));

@@ -131,93 +131,12 @@ public class GemmaPromptTest {
             catch(java.io.IOException expected){}
         }
     }
-    @Test public void recoveredGemmaArtifactMatchesOriginal034(){
-        assertEquals(291543968L,LocalModelStore.SIZE);
-        assertEquals("3ddca8deeb2336bfc70ce19c78b8b159e707edd94b7f32e108bf3caad7abc278",LocalModelStore.SHA256);
-        assertEquals("gemma-model-v1",LocalModelStore.DIRECTORY);
-        assertEquals("gemma_download_paused",LocalModelStore.PAUSE_KEY);
-        assertTrue(LocalModelStore.MODEL_URL.endsWith("/a00e873da73d7eaf9e31c5465f5ded90e3d6e903/gemma-3-270m-q8_0.gguf"));
-    }
-    @Test public void stableContextKeepsFrequencyPromptAndDynamicCandidatesSeparate(){
-        PredictionModel m=new PredictionModel();
-        String base="I checked the project. Please open the ";
-        String[] words={"file","folder","settings","report","app","dashboard","project","repository","release"};
-        for(int i=0;i<words.length;i++){
-            int count=90-i*9;
-            m.restoreWord(words[i],count,0);
-            m.restorePair("the",words[i],count);
-            m.restoreTriple("open","the",words[i],count);
-        }
-        String fixed=null;
-        for(String fragment:Arrays.asList("","r","re","rep","repo")){
-            String before=base+fragment;
-            TextContext tc=TextContext.fromBeforeCursor(before);
-            String lang=LanguageContext.detect(before,m);
-            List<GemmaPrompt.Evidence> evidence=m.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,lang);
-            List<String> candidates=Arrays.asList("repository","report","release","folder");
-            GemmaPrompt.Request original=GemmaPrompt.request(before,tc.prefix,evidence,candidates);
-            GemmaPrompt.Request stable=GemmaPrompt.contextStableRequest(m,before,tc,evidence,candidates);
-            assertEquals(original.candidates,stable.candidates);
-            assertEquals(original.fragment,stable.fragment);
-            assertEquals(original.completed,stable.completed);
-            assertEquals(original.evidence,stable.evidence);
-            assertTrue(stable.prompt.startsWith("Previously used words and frequencies: "));
-            assertTrue(stable.prompt.contains("file=90"));
-            assertTrue(stable.prompt.endsWith("Please open the"));
-            if(fixed==null)fixed=stable.prompt;else assertEquals(fixed,stable.prompt);
-            if(fragment.equals("repo"))assertTrue(stable.candidates.contains("repository"));
-        }
-        TextContext next=TextContext.fromBeforeCursor(base+"repository ");
-        assertNotEquals(fixed,GemmaPrompt.contextStableRequest(m,base+"repository ",next,
-            Collections.emptyList(),Collections.emptyList()).prompt);
-    }
-    @Test public void stableContextWithoutHistoryPreservesNaturalContinuation(){
-        PredictionModel m=new PredictionModel();
-        String before="The guitar needs new st";
-        TextContext tc=TextContext.fromBeforeCursor(before);
-        GemmaPrompt.Request r=GemmaPrompt.contextStableRequest(m,before,tc,
-            Collections.emptyList(),Arrays.asList("strings"));
-        assertEquals("The guitar needs new",r.prompt);
-        assertEquals("st",r.fragment);
-        assertEquals(Collections.singletonList("strings"),r.candidates);
-    }
-    @Test public void openingFrameUsesObservedLanguageAndPreservesTypedFragment(){
-        PredictionModel m=new PredictionModel();
-        CommonLexiconCase.seed(m);
-        TextContext empty=TextContext.fromBeforeCursor("");
-        GemmaPrompt.Request r=GemmaPrompt.contextStableRequest(m,"",empty,
-            Collections.emptyList(),Collections.emptyList());
-        assertEquals("Anfang einer Nachricht:",r.prompt);
-        assertEquals("",r.completed);
-        for(String word:Arrays.asList("I","We","Please","Hello")){
-            m.restoreWord(word,100,0);m.restorePair("<bos>",word,100);
-        }
-        r=GemmaPrompt.contextStableRequest(m,"",empty,Collections.emptyList(),Collections.emptyList());
-        assertEquals("A casual message:",r.prompt);
-        TextContext en=TextContext.fromBeforeCursor("I am tr");
-        r=GemmaPrompt.contextStableRequest(m,"I am tr",en,Collections.emptyList(),Arrays.asList("trying"));
-        assertEquals("A casual message: I am",r.prompt);
-        assertEquals("I am",r.completed);assertEquals("tr",r.fragment);
-        assertEquals(Collections.singletonList("trying"),r.candidates);
-        TextContext de=TextContext.fromBeforeCursor("Ich ha");
-        r=GemmaPrompt.contextStableRequest(m,"Ich ha",de,Collections.emptyList(),Collections.emptyList());
-        assertEquals("Anfang einer Nachricht: Ich",r.prompt);
-        String ordinary="I am trying it from sc";
-        r=GemmaPrompt.contextStableRequest(m,ordinary,TextContext.fromBeforeCursor(ordinary),
-            Collections.emptyList(),Collections.emptyList());
-        assertEquals("I am trying it from",r.prompt);
-    }
-    @Test public void unsupportedRepeatedWordDoesNotDominateThirdSelection(){
-        List<GemmaPrompt.ScoredWord> words=Arrays.asList(
-            new GemmaPrompt.ScoredWord("herum",0),new GemmaPrompt.ScoredWord("und",-2));
-        GemmaPrompt.Request r=GemmaPrompt.request("Wir sind herum herum ","",Collections.emptyList(),Collections.emptyList());
-        assertEquals(Collections.singletonList("und"),GemmaPrompt.rankGenerated(Collections.emptyList(),words,r,3));
-        GemmaPrompt.Request typed=GemmaPrompt.request("Wir sind herum herum her","her",Collections.emptyList(),Collections.emptyList());
-        assertEquals(Collections.singletonList("herum"),GemmaPrompt.rankGenerated(Collections.emptyList(),words,typed,3));
-        GemmaPrompt.Evidence known=new GemmaPrompt.Evidence("herum",20,0,10,5,0,.2);
-        GemmaPrompt.Request learned=GemmaPrompt.request("Wir sind herum herum ","",Collections.singletonList(known),Collections.emptyList());
-        assertEquals(Arrays.asList("herum","und"),GemmaPrompt.rankGenerated(Collections.emptyList(),words,learned,3));
-        GemmaPrompt.Request twice=GemmaPrompt.request("Wir sind herum ","",Collections.emptyList(),Collections.emptyList());
-        assertEquals(Arrays.asList("herum","und"),GemmaPrompt.rankGenerated(Collections.emptyList(),words,twice,3));
+    @Test public void lfmArtifactHasSeparateImmutableIdentity(){
+        assertEquals(149081056L,LocalModelStore.SIZE);
+        assertEquals("e75f83268de11b2a1bcfab5f3b5c5c0c97569ddbbc0990aad88437e45b8ba292",LocalModelStore.SHA256);
+        assertEquals("lfm-model-v1",LocalModelStore.DIRECTORY);
+        assertNotEquals("gemma-model-v1",LocalModelStore.DIRECTORY);
+        assertNotEquals("gemma_download_paused",LocalModelStore.PAUSE_KEY);
+        assertTrue(LocalModelStore.MODEL_URL.endsWith("/03502067c64ce32ac4fe87b0cec0310a1a13d3e9/LFM2.5-230M-QAD-Q4_0.gguf"));
     }
 }

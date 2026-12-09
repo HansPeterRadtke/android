@@ -27,17 +27,14 @@ final class PredictionTrace {
         return "\""+s.replace("\\","\\\\").replace("\"","\\\"").replace("\r","\\r").replace("\n","\\n").replace("\t","\\t")+"\"";
     }
     static synchronized void record(long ticket,int revision,String mode,
-        GemmaPrompt.Request original,GemmaPrompt.Request actual,List<String> upper,
+        GemmaPrompt.Request actual,List<String> upper,
         List<GemmaPrompt.ScoredWord> raw,List<String> lower,List<String> visible,long[] metrics){
         if(!accepts(ticket))return;
         StringBuilder b=new StringBuilder("Policy: ").append(mode)
             .append("\nCompleted: ").append(quoted(actual.completed))
             .append("\nTyped prefix: ").append(quoted(actual.fragment))
             .append("\nActual model input: ").append(quoted(actual.prompt))
-            .append("\nPrevious-policy input: ").append(quoted(original.prompt))
             .append("\nCandidate words: ").append(actual.candidates)
-            .append("\nCandidate symbols: ").append(actual.symbolCandidates)
-            .append("\nCurrent symbol prefix: ").append(quoted(actual.symbolPrefix))
             .append("\nStatistics ranked: ").append(upper)
             .append("\nModel scores: ");
         for(GemmaPrompt.ScoredWord w:raw)b.append(quoted(w.word)).append('=')

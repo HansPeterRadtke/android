@@ -1,6 +1,51 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.48.0 — isolate actual text context and capture reproducible quality tests (December 9, 2026)
+## Current version 0.49.0 — restore the owner-confirmed 0.36 predictor (December 9, 2026)
+
+The owner explicitly required restoration of the last positively confirmed
+version, not another speculative model or prompt experiment. Conversation
+history on December 7 records positive feedback at 17:32 CET for 0.35
+("the predictions are quite good") and at 18:35 CET for 0.36
+("Predictions are ok, but not perfect yet"). Version 0.37 changed
+diagnostics, not the prediction implementation. The first explicit
+negative opening-quality report was at 19:25 CET on 0.38 ("It writes
+bullshit when I try it from the beginning"). This identifies the last
+confirmed recovery point; it does not by itself establish the sole cause
+of all later quality failures.
+
+The release restores the original 0.36 LFM2.5 230M QAD Q4_0 model
+identity, model downloader, prompt construction, model-scored word
+ranking, statistical ranking, and row selection. Both native library
+files are taken byte-for-byte from the verified archived 0.36 release.
+The later prompt, personal-example, broad-score, cross-row-overlap and
+neural-symbol policies are no longer active. The original upper
+statistical row still predicts observed punctuation; the original lower
+row predicts words only. The original generic native runtime does not
+include the later ARM DotProd or interruptible-prefill changes.
+
+The new version code allows an ordinary in-place update with the current
+schema-8 database. The database, all source counters and existing model
+files remain intact. The compatibility changes retain the selected-only
+legacy indexing fix, duplicate-confirmation protection, editor epoch
+check, numeric diagnostics, and isolated opt-in test trace; these do
+not introduce new prompt or scoring rules. Source provenance stays
+durable on disk while the restored predictor consumes inclusive counts.
+
+All 224 unit tests passed. The Android emulator upgraded in place
+from 0.48, reused the exact original LFM weights, and passed durable
+learning, schema migration and diagnostic-copy checks. The logical
+content of every existing emulator database table and its schema version
+matched before and after the upgrade and tests. The historical native
+smoke test found five of seven exact target words, verified 67/67
+optimization parity, cache consistency and branch cancellation.
+These are restoration and compatibility checks, not a new claim of
+improved writing quality. Physical handset quality and latency remain
+unverified; old opening artifacts and the slower generic runtime are
+known limitations of the restored policy. Later sources and releases
+remain available in Git and the existing archive. Evidence:
+ /data/var/keyboard-gemma-270m-test/confirmed-036-restore-20261209.
+
+## Version 0.48.0 — isolate actual text context and capture reproducible quality tests (December 9, 2026)
 
 The owner's 0.47.0 handset still produced repetitive generated passages
 and reported 833 ms median latency. Changing the model again would

@@ -56,17 +56,15 @@ public final class SettingsActivity extends Activity {
         try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
         catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
         String report="KontextTastatur "+version+" – Leistungsdiagnose\n"+
-            "Model: Gemma 3 270M Q8_0\n"+
-            "Prediction policy: "+NeuralPredictionMode.fromStored(getSharedPreferences("keyboard_settings",0)
-                .getString(NeuralPredictionMode.PREFERENCE,"")).key+"\n"+
+            "Model: LFM2.5 230M QAD Q4_0\n"+
+            "Prediction policy: original_036\n"+
             "Android API: "+android.os.Build.VERSION.SDK_INT+"\n"+
             "CPU ABI: "+String.join(", ",android.os.Build.SUPPORTED_ABIS)+"\n"+
             "Available logical processors: "+Runtime.getRuntime().availableProcessors()+"\n"+
             "Inference threads: "+Math.min(3,Runtime.getRuntime().availableProcessors())+"\n"+
             "Model status: "+modelStore.status()+"\n"+
             "Runtime: "+GemmaEngine.runtimeStatus+"\n"+
-            "CPU kernel: "+GemmaEngine.runtimeVariant+"\n"+
-            "Context chunk: "+GemmaEngine.PREFILL_CHUNK+" tokens\n";
+            "CPU kernel: original 0.36 generic runtime\n";
         final String timings=PredictionTimings.debugReport();
         history.readLearningStats(stats->runOnUiThread(()->{
             if(isDestroyed())return;
@@ -131,7 +129,7 @@ public final class SettingsActivity extends Activity {
         layout=new LinearLayout(this); layout.setPadding(dp(22),dp(26),dp(22),dp(24));layout.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(layout); setContentView(scroll);
         label("KontextTastatur",24);
-        label("Deutsch QWERTZ. Oben drei statistische Vorschläge, unten drei Gemma-Vorschläge. Die stärksten Treffer stehen jeweils in der Mitte. Wortvorschläge fügen nur bei Bedarf vor dem nächsten Wort ein Leerzeichen ein; Satzzeichen werden direkt angefügt. Bestätigte Wörter und persönliche Leerzeichen-Gewohnheiten werden nur lokal gespeichert.",15);
+        label("Deutsch QWERTZ. Oben drei statistische Vorschläge, unten drei LFM-LLM-Vorschläge. Die stärksten Treffer stehen jeweils in der Mitte. Wortvorschläge fügen nur bei Bedarf vor dem nächsten Wort ein Leerzeichen ein; Satzzeichen werden direkt angefügt. Bestätigte Wörter und persönliche Leerzeichen-Gewohnheiten werden nur lokal gespeichert.",15);
         action("1. Tastatur in Android aktivieren",() -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
         action("2. KontextTastatur auswählen",() -> {
             InputMethodManager imm=(InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -180,7 +178,7 @@ public final class SettingsActivity extends Activity {
         emailTest.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         layout.addView(emailTest,new LinearLayout.LayoutParams(-1,dp(52)));
         label("Neuronale Wortvorhersage (Deutsch und Englisch)",19);
-        label("Gemma 3 270M (Google, Q8): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (291,5 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich Gemma-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Das ursprüngliche Gemma-Modell wird wiederverwendet, falls es bereits vorhanden und geprüft ist. Die LFM-Datei bleibt erhalten.",14);
+        label("LFM2.5 230M (Liquid AI, QAD Q4): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (149,1 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich LFM-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Die ursprünglich bestätigte Vorhersagemethode aus 0.36.0 ist wieder aktiv. Bereits vorhandene LFM-Modelldateien werden nach Prüfung wiederverwendet. Gelernte Satzzeichen bleiben in der statistischen Zeile verfügbar.",14);
         modelStore=LocalModelStore.get(this);
         modelStatus=new TextView(this);modelStatus.setText(modelStore.status());layout.addView(modelStatus);
         action("Debug-Bericht kopieren",this::copyDebugReport);
@@ -198,7 +196,7 @@ public final class SettingsActivity extends Activity {
             modelHandler.removeCallbacks(modelPoll);modelHandler.post(modelPoll);
         });
         layout.addView(modelDownload,new LinearLayout.LayoutParams(-1,-2));
-        action("Gemma 3 Modell und Nutzungsbedingungen",()->{
+        action("LFM2.5 Modell und Nutzungsbedingungen",()->{
             try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(LocalModelStore.LICENSE_URL)));}
             catch(Exception e){new AlertDialog.Builder(this).setMessage(LocalModelStore.LICENSE_URL).setPositiveButton("OK",null).show();}
         });
@@ -217,7 +215,7 @@ public final class SettingsActivity extends Activity {
                 .setPositiveButton("OK",null).show();}
         });
         CheckBox neural=new CheckBox(this);neuralCheck=neural;
-        neural.setText("Lokale neuronale Vorschläge (Gemma 3 270M) verwenden");
+        neural.setText("Lokale neuronale Vorschläge (LFM2.5 230M) verwenden");
         neural.setChecked(getSharedPreferences("keyboard_settings",0).getBoolean("neural_predictions",true));
         neural.setOnCheckedChangeListener((button,checked)-> {
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("neural_predictions",checked).apply();
@@ -225,30 +223,8 @@ public final class SettingsActivity extends Activity {
             AdaptiveKeyboardService.refreshSettings();
         });
         layout.addView(neural);
-        label("LLM-Vorhersagemethode",16);
-        final Button predictionPolicy=new Button(this);
-        predictionPolicy.setAllCaps(false);
-        predictionPolicy.setText(NeuralPredictionMode.fromStored(getSharedPreferences("keyboard_settings",0)
-            .getString(NeuralPredictionMode.PREFERENCE,"")).label);
-        predictionPolicy.setOnClickListener(v->{
-            NeuralPredictionMode[] modes=NeuralPredictionMode.values();
-            String[] options=new String[modes.length];
-            for(int i=0;i<modes.length;i++)options[i]=modes[i].label;
-            int current=NeuralPredictionMode.fromStored(getSharedPreferences("keyboard_settings",0)
-                .getString(NeuralPredictionMode.PREFERENCE,"")).ordinal();
-            new AlertDialog.Builder(this).setTitle("LLM-Vorhersagemethode")
-                .setSingleChoiceItems(options,current,(dialog,which)->{
-                    NeuralPredictionMode chosen=modes[which];
-                    getSharedPreferences("keyboard_settings",0).edit()
-                        .putString(NeuralPredictionMode.PREFERENCE,chosen.key).apply();
-                    predictionPolicy.setText(chosen.label);
-                    PredictionTimings.clear();
-                    AdaptiveKeyboardService.refreshSettings();
-                    dialog.dismiss();
-                }).setNegativeButton("Abbrechen",null).show();
-        });
-        layout.addView(predictionPolicy,new LinearLayout.LayoutParams(-1,-2));
-        label("Direkter Textkontext verwendet den tatsächlichen Text statt eines Häufigkeits-Vorspanns. Der beste LLM-Vorschlag darf mit der Statistik übereinstimmen. Wiederholte Folgen und sehr unwahrscheinliche Alternativen werden begrenzt. Die früheren Gemma-Methoden bleiben zum Vergleich verfügbar. Alle Lernstatistiken bleiben erhalten.",14);
+        label("Vorhersagemethode: Original 0.36.0",16);
+        label("Die ursprüngliche Wortvorhersage und Modell-Laufzeit sind wieder aktiv. Die Lernstatistiken bleiben vollständig erhalten.",14);
         label("Lernverhalten",19);
         history=new LearningDatabase(this);
         learnedCount=new TextView(this);
@@ -256,7 +232,7 @@ public final class SettingsActivity extends Activity {
         learnedCount.setOnClickListener(v->refreshLearnedCount());
         layout.addView(learnedCount);
 
-        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Die direkte Methode berücksichtigt persönliche Wortstatistiken bei der Auswahl der tatsächlich vom Modell bewerteten Kandidaten; die obere Zeile bleibt rein statistisch. Nur das ausdrücklich gekennzeichnete isolierte Testfeld ist vom Lernen ausgenommen. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
+        label("Beim Weitertippen wird nichts übernommen. Die Tastatur speichert sowohl selbst getippte Wörter als auch ausgewählte Vorschläge aus beiden Zeilen. Auch das zuletzt selbst getippte Wort wird beim Absenden oder Verlassen einer Nachricht gelernt. Die ursprüngliche Methode berücksichtigt persönliche Wortstatistiken und tatsächliche Wortkandidaten wie in Version 0.36.0. Nur das ausdrücklich gekennzeichnete isolierte Testfeld ist vom Lernen ausgenommen. Der vollständige Text wird nicht gespeichert; nur lokale Wort- und Übergangsstatistiken. Passwörter, URLs, E-Mail-Adressen und private Felder werden von der persönlichen Lernstatistik ausgeschlossen.",14);
         action("Privatmodus umschalten",() -> {
             boolean newValue=!getSharedPreferences("keyboard_settings",0).getBoolean("incognito",false);
             getSharedPreferences("keyboard_settings",0).edit().putBoolean("incognito",newValue).apply();

@@ -100,20 +100,16 @@ public final class LearningDatabase extends SQLiteOpenHelper {
         try (Cursor c = d.rawQuery("SELECT surface,typed,selected,last_used_ms FROM words WHERE typed>0 OR selected>0",null)) {
             while(c.moveToNext()) model.restoreWord(c.getString(0),c.getInt(1),c.getInt(2),c.getLong(3));
         }
-        try (Cursor c = d.rawQuery("SELECT prev,word,cnt,manual_cnt,selected_cnt FROM pairs WHERE cnt>0",null)) {
-            while(c.moveToNext()){
-                model.restorePair(c.getString(0),c.getString(1),c.getInt(2));
-                model.restorePairSource(c.getString(0),c.getString(1),c.getInt(3),c.getInt(4));
-            }
+        // The restored 0.36 predictor uses inclusive counts. Source
+        // counters remain durable in schema 8 and are not rewritten.
+        try (Cursor c = d.rawQuery("SELECT prev,word,cnt FROM pairs WHERE cnt>0",null)) {
+            while(c.moveToNext())model.restorePair(c.getString(0),c.getString(1),c.getInt(2));
         }
         try (Cursor c = d.rawQuery("SELECT prev,history FROM next_recent",null)) {
             while(c.moveToNext())model.restoreRecent(c.getString(0),c.getString(1));
         }
-        try (Cursor c = d.rawQuery("SELECT prev2,prev,word,cnt,manual_cnt,selected_cnt FROM triples WHERE cnt>0",null)) {
-            while(c.moveToNext()){
-                model.restoreTriple(c.getString(0),c.getString(1),c.getString(2),c.getInt(3));
-                model.restoreTripleSource(c.getString(0),c.getString(1),c.getString(2),c.getInt(4),c.getInt(5));
-            }
+        try (Cursor c = d.rawQuery("SELECT prev2,prev,word,cnt FROM triples WHERE cnt>0",null)) {
+            while(c.moveToNext())model.restoreTriple(c.getString(0),c.getString(1),c.getString(2),c.getInt(3));
         }
         try (Cursor c = d.rawQuery("SELECT prev2,prev,prefix,word,cnt,last_selected_ms FROM choices WHERE cnt>0",null)) {
             while(c.moveToNext()) model.restoreChoice(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4),c.getLong(5));

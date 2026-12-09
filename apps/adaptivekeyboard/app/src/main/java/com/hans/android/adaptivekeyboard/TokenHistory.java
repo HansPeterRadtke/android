@@ -135,46 +135,6 @@ public final class TokenHistory {
         });
         return ranked.subList(0,Math.min(limit,ranked.size()));
     }
-    /** Dedicated observed punctuation retrieval. Common words cannot push
-     * an observed mark out of the shortlist. During a real punctuation run,
-     * allow matching longer runs learned after other words too. No invented
-     * marks are supplied by the statistical row. */
-    public synchronized List<String> predictSymbols(String preceding,String rawPrefix,int limit){
-        if(limit<=0)return Collections.emptyList();
-        String a=norm(preceding),prefix=norm(rawPrefix);
-        if(!prefix.isEmpty()&&!isSymbol(prefix))return Collections.emptyList();
-        if(a.isEmpty())a=START;
-        Map<String,Integer> next=counts.getOrDefault(a,Collections.emptyMap());
-        Map<String,Double> recents=recentShares(recent.get(a));
-        int total=next.values().stream().mapToInt(Integer::intValue).sum();
-        int seen=recent.containsKey(a)?recent.get(a).size():0;
-        List<String> result=new ArrayList<>();
-        for(Map.Entry<String,Integer> e:next.entrySet())
-            if(e.getValue()>0&&isSymbol(e.getKey())&&e.getKey().startsWith(prefix)&&!e.getKey().equals(prefix))
-                result.add(e.getKey());
-        result.sort((x,y)->{
-            double sx=PersonalNextWords.score(next.get(x),total,recents.getOrDefault(x,0.0),seen);
-            double sy=PersonalNextWords.score(next.get(y),total,recents.getOrDefault(y,0.0),seen);
-            int c=Double.compare(sy,sx);return c!=0?c:x.compareTo(y);
-        });
-        if(!prefix.isEmpty()&&result.size()<limit){
-            Map<String,Integer> overall=new HashMap<>();
-            for(Map<String,Integer> after:counts.values())for(Map.Entry<String,Integer> entry:after.entrySet()){
-                String mark=entry.getKey();
-                if(mark.startsWith(prefix)&&!mark.equals(prefix)&&isSymbol(mark)&&entry.getValue()>0)
-                    overall.merge(mark,entry.getValue(),Integer::sum);
-            }
-            List<String> global=new ArrayList<>(overall.keySet());
-            global.sort((x,y)->{
-                int c=Integer.compare(overall.get(y),overall.get(x));return c!=0?c:x.compareTo(y);
-            });
-            for(String mark:global){
-                if(result.size()>=limit)break;
-                if(!result.contains(mark))result.add(mark);
-            }
-        }
-        return new ArrayList<>(result.subList(0,Math.min(limit,result.size())));
-    }
     private static Map<String,Double> recentShares(ArrayDeque<String> tokens) {
         if(tokens==null||tokens.isEmpty())return Collections.emptyMap();
         Map<String,Double> scores=new HashMap<>();double weight=1,total=0;
