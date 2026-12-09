@@ -1,6 +1,61 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.50.0 — restore the verified 0.39 opening prompt and 0.40 runtime (December 9, 2026)
+## Current version 0.51.0 — improved personal-context prompt (December 9, 2026)
+
+This is a tested incremental personalization improvement, not a claim that
+continuous writing quality is fully solved. The LFM2.5 230M QAD Q4_0
+model file, URL, expected digest, model store, native decoder, original
+six-word ranking and cross-row exclusion, statistical row, and learning
+database schema are unchanged. The four packaged native libraries are
+byte-identical to 0.50. A previously verified LFM file is reused; there
+is no additional model download.
+
+PersonalContextPrompt supplies a compact vocabulary header based on
+independently typed words and strongly supported observed pairs/triples
+as ordinary text, followed by the actual message context. Confirmed
+selected words continue to be learned and remain eligible as actual
+model-scored candidates; strong selected-word transitions can also
+appear in the prompt. No model-score bonus or new word blacklist is
+introduced. Weak or absent contextual evidence falls back to the
+historical request. The established message-opening correction is kept.
+
+The exact candidate source was evaluated on Nitro with the unchanged
+LFM weights. Across 227 historical word-prediction cases, both policies
+had 169 combined-row hits and 92 lower-row hits; no previously correct
+case was lost. Across 73 opening cases, both had 68 combined hits and
+43 lower-row hits, again with no lost case. On 24 controlled histories
+with eight competing continuations and the three statistical words
+excluded, the preferred eligible word was ranked first in 14 cases
+rather than 1, and appeared in the lower three in 18 rather than 6.
+On paired synthetic-history rollouts (eight sequences of twenty
+middle-ranked selections per policy), profile-specific vocabulary
+increased from 4 to 31 words, competing-profile vocabulary decreased
+from 9 to 5, adjacent identical words decreased from 2 to 0, and
+context-token reuse increased from 51.5% to 88.4%. Host median measured
+prediction time was 279.3 ms before and 265.9 ms after, under the same
+broker-limited test conditions. The synthetic profiles deliberately
+contain competing topics and previously selected poor text. These
+metrics do not establish satisfactory grammar or personal style:
+some German outputs remain awkward and generic.
+
+All 233 JVM unit tests passed. The Android emulator upgraded in place
+from 0.50 using the existing verified model. Learning and source
+migration, diagnostics, five ten-word openings, seven cached-prefix
+edits, and cancellation/resumption checks passed. The actual isolated
+IME test captured eleven consecutive middle-row selections and twelve
+successive contexts, producing "Der Autor ist ein deutscher Autor mit
+einer langen Tradition in". Every selected word matched the subsequent
+editor context and no Q/Text opening artifact appeared. The original
+test assertion expected ten taps; it recorded an additional initial
+"Der" selection and failed only the count assertion. The retained
+recording was subsequently verified for all eleven insertions.
+All existing emulator database tables and schema were unchanged
+across installation and tests. The original input method was restored.
+No physical handset database has been retrieved. Actual handset writing
+quality and latency remain unverified. Evidence and full rollouts:
+ /data/var/keyboard-gemma-270m-test/prompt-release-candidate-20261209.
+
+## Version 0.50.0 — restore the verified 0.39 opening prompt and 0.40 runtime (December 9, 2026)
 
 The owner reported the same Q/T/Text loop after the 0.49 restoration.
 Review of the historical feedback identifies the 0.38 opening regression

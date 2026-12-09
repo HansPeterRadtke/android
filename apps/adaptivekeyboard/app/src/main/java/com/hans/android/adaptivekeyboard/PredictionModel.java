@@ -495,6 +495,39 @@ public final class PredictionModel {
         if(opening)return personalOpeningBackfill(personal,limit);
         return personal;
     }
+    /** Observed topic vocabulary, without invented
+     * historical sentences or model-score bonuses. */
+    synchronized List<String> subjectTerms(String language){
+        Map<String,Double> scores=new HashMap<>();
+        Map<String,String> forms=new HashMap<>();
+        for(String k:learnedKeys){
+            Word w=words.get(k);
+            int manual=w==null?0:Math.max(0,w.typed-w.selected);
+            if(manual<2||k.length()<4||!PersonalNextWords.valid(w.surface)||w.surface.length()>32)continue;
+            int rank="de".equals(language)?w.deRank:w.enRank;
+            double signal=signal(k);
+            if(rank<500||("de".equals(language)&&signal>.5)||("en".equals(language)&&signal<-.5))continue;
+            if(get(pairs,key(SENTENCE_START,k))>=manual*.35)continue;
+            String form=w.surface;
+            if("de".equals(language)){
+                if(w.germanSurface!=null)form=w.germanSurface;
+                if(!Character.isUpperCase(form.codePointAt(0)))continue;
+            }else if(w.englishSurface!=null)form=w.englishSurface;
+            double rare=Math.min(2.0,Math.log1p(rank/500.0));
+            scores.put(k,Math.log1p(manual)*rare);
+            forms.put(k,form);
+        }
+        List<String> keys=new ArrayList<>(scores.keySet());
+        keys.sort((a,b)->{int c=Double.compare(scores.get(b),scores.get(a));return c!=0?c:a.compareTo(b);});
+        List<String> result=new ArrayList<>();
+        for(String k:keys){
+            if(result.size()>=4)break;
+            if(result.stream().anyMatch(x->norm(x).startsWith(k)&&norm(x).length()-k.length()<=2||
+                k.startsWith(norm(x))&&k.length()-norm(x).length()<=2))continue;
+            result.add(forms.get(k));
+        }
+        return result;
+    }
     /** A bounded snapshot of real observations for the LLM prompt. Never
      * expose generic dictionary entries as personal statistics. */
     synchronized List<GemmaPrompt.Evidence> gemmaEvidence(String rawPrefix,String prev,

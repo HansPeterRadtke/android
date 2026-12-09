@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.50.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.51.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||!actual.contains("Prediction policy:")||
                     !actual.contains("Saved unique words:")||!actual.contains("Selected suggestion uses:")||
                     !actual.contains("Saved distinct symbol runs:")||!actual.contains("Confirmed symbol uses:")||
@@ -324,7 +324,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 List<GemmaPrompt.Evidence> history=p.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,lang);
                 List<String> candidates=Arrays.asList("repository","report","release","file","folder");
                 GemmaPrompt.Request original=GemmaPrompt.request(before,tc.prefix,history,candidates);
-                GemmaPrompt.Request request=GemmaPrompt.contextStableRequest(p,before,tc,history,candidates);
+                GemmaPrompt.Request request=PersonalContextPrompt.request(p,before,tc,history,candidates);
                 if(!request.candidates.equals(original.candidates))
                     throw new AssertionError("Prefix-dependent candidates changed");
                 if(previous!=null&&!previous.equals(request.prompt))
@@ -362,7 +362,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                     TextContext tc=TextContext.fromBeforeCursor(text);
                     String lang=LanguageContext.detect(text,p);
                     List<GemmaPrompt.Evidence> evidence=p.gemmaEvidence(tc.prefix,tc.previous,tc.beforePrevious,lang);
-                    GemmaPrompt.Request request=GemmaPrompt.contextStableRequest(p,text,tc,evidence,Collections.emptyList());
+                    GemmaPrompt.Request request=PersonalContextPrompt.request(p,text,tc,evidence,Collections.emptyList());
                     List<String> lower=GemmaPrompt.rankGenerated(Collections.emptyList(),
                         e.predict(model,request,6,6,Collections.emptyList(),()->true),request,3);
                     if(lower.isEmpty())throw new AssertionError("No opening predictions for "+text);

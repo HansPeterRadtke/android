@@ -990,7 +990,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 spellings.addAll(predictions.gemmaSpellingCandidates(context.prefix,
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
-            final GemmaPrompt.Request localModelRequest=GemmaPrompt.contextStableRequest(predictions,before,context,history,spellings);
+            final GemmaPrompt.Request localModelRequest=PersonalContextPrompt.request(predictions,before,context,history,spellings);
             final long preparedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(revision!=predictionRevision)return;
@@ -1019,7 +1019,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                                 KeyboardLayoutPolicy.predictsIn(mode)){
                                 updateLlmRow(lower,revision);
                                 if(traceTicket>=0&&isolatedQualityField()&&lastCandidateRevision==revision)
-                                    PredictionTrace.record(traceTicket,revision,"original_039_040",
+                                    PredictionTrace.record(traceTicket,revision,"personal_context_051",
                                         localModelRequest,statistical,generated,lower,
                                         Arrays.asList(visibleWords.clone()),metrics);
                                 if(!lower.isEmpty()&&metrics[4]>0&&lastCandidateRevision==revision){
