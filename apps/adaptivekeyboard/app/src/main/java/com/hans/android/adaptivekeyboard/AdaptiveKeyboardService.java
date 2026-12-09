@@ -992,7 +992,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             if(snapshot.selection || insideWord || revision!=predictionRevision)return;
             // Even six confirmed statistical choices cannot suppress the
             // independent LLM row. Preserve punctuation-run behavior.
-            if(!neuralEnabled()||symbolPrefix)return;
+            if(!neuralEnabled())return;
             final java.io.File localModelFile=localModelStore==null?null:localModelStore.file();
             final long epoch=snapshotEpoch;
             if(localModelFile==null||epoch!=localModelEpoch)return;
@@ -1003,7 +1003,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 spellings.addAll(predictions.gemmaSpellingCandidates(context.prefix,
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
-            final GemmaPrompt.Request localModelRequest=PersonalContextPrompt.request(predictions,before,context,history,spellings);
+            final List<String> learnedMarks=tokenHistory.predictSymbols(tokenPrev,symbolPrefix?tokenPrefix:"",6);
+            final GemmaPrompt.Request localModelRequest=PersonalContextPrompt.request(
+                predictions,before,context,history,spellings)
+                .withSymbols(symbolPrefix?tokenPrefix:"",learnedMarks);
             final long preparedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(revision!=predictionRevision)return;
@@ -1032,7 +1035,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                                 KeyboardLayoutPolicy.predictsIn(mode)){
                                 updateLlmRow(lower,revision);
                                 if(traceTicket>=0&&isolatedQualityField()&&lastCandidateRevision==revision)
-                                    PredictionTrace.record(traceTicket,revision,"context_statistics_053",
+                                    PredictionTrace.record(traceTicket,revision,"context_statistics_symbols_054",
                                         localModelRequest,statistical,generated,lower,
                                         Arrays.asList(visibleWords.clone()),metrics);
                                 if(!lower.isEmpty()&&metrics[4]>0&&lastCandidateRevision==revision){
@@ -1080,6 +1083,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             int rankedPosition=SuggestionSlots.rankForPosition(position);
             if(rankedPosition>=ranked.size()||ranked.get(rankedPosition).isEmpty()) {
                 visibleWords[position]="";continue;
+            }
+            if(TokenHistory.isSymbol(ranked.get(rankedPosition))){
+                visibleWords[position]=ranked.get(rankedPosition);
+                continue;
             }
             String candidate=CommonLexiconCase.canonical(ranked.get(rankedPosition),language);
             // Personal frequency decides WHICH word, not HOW the word is

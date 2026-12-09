@@ -57,7 +57,7 @@ public final class SettingsActivity extends Activity {
         catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
         String report="KontextTastatur "+version+" – Leistungsdiagnose\n"+
             "Model: LFM2.5 230M QAD Q4_0\n"+
-            "Prediction policy: context_statistics_053\n"+
+            "Prediction policy: context_statistics_symbols_054\n"+
             "Android API: "+android.os.Build.VERSION.SDK_INT+"\n"+
             "CPU ABI: "+String.join(", ",android.os.Build.SUPPORTED_ABIS)+"\n"+
             "Available logical processors: "+Runtime.getRuntime().availableProcessors()+"\n"+
@@ -179,7 +179,7 @@ public final class SettingsActivity extends Activity {
         emailTest.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         layout.addView(emailTest,new LinearLayout.LayoutParams(-1,dp(52)));
         label("Neuronale Wortvorhersage (Deutsch und Englisch)",19);
-        label("LFM2.5 230M (Liquid AI, QAD Q4): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (149,1 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich LFM-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Die Wortvorhersage berücksichtigt beobachtete häufige Wortfolgen und persönlichen Wortschatz als Textkontext. Die Korrektur für Nachrichtenanfänge bleibt erhalten. Bereits vorhandene LFM-Modelldateien werden nach Prüfung wiederverwendet. Gelernte Satzzeichen bleiben in der statistischen Zeile verfügbar.",14);
+        label("LFM2.5 230M (Liquid AI, QAD Q4): ein lokales Sprachmodell für Deutsch und Englisch. Die Tastatur lädt das Modell einmalig (149,1 MB) und prüft die SHA-256-Prüfsumme. Texte und persönliche Wortstatistiken bleiben auf dem Gerät. Bestätigte Wortfolgen haben Vorrang. Vorschläge ersetzen nie automatisch Text. Die obere Zeile bleibt rein statistisch und wird vom LLM nicht verändert. Die untere Zeile zeigt ausschließlich LFM-Vorschläge; freie Plätze bleiben Funktionsschaltflächen. Die Wortvorhersage berücksichtigt beobachtete häufige Wortfolgen und persönlichen Wortschatz als Textkontext. Die Korrektur für Nachrichtenanfänge bleibt erhalten. Bereits vorhandene LFM-Modelldateien werden nach Prüfung wiederverwendet. Satzzeichen und gelernte Symbolfolgen können auch in der LLM-Zeile erscheinen, wenn das Modell sie tatsächlich bevorzugt.",14);
         modelStore=LocalModelStore.get(this);
         modelStatus=new TextView(this);modelStatus.setText(modelStore.status());layout.addView(modelStatus);
         action("Debug-Bericht kopieren",this::copyDebugReport);

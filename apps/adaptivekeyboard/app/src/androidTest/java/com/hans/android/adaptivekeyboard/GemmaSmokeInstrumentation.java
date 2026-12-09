@@ -151,7 +151,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 android.content.ClipData data=clipboard.getPrimaryClip();
                 if(data==null||data.getItemCount()!=1)throw new AssertionError("Clipboard missing report");
                 String actual=data.getItemAt(0).getText().toString();
-                if(!actual.startsWith("KontextTastatur 0.53.0 – Leistungsdiagnose")||
+                if(!actual.startsWith("KontextTastatur 0.54.0 – Leistungsdiagnose")||
                     !actual.contains("CPU ABI:")||!actual.contains("Inference threads:")||!actual.contains("Prediction policy:")||
                     !actual.contains("Saved unique words:")||!actual.contains("Selected suggestion uses:")||
                     !actual.contains("Saved distinct symbol runs:")||!actual.contains("Confirmed symbol uses:")||
@@ -509,6 +509,39 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             report.append("PASS: bounded prefill cancellation and exact partial-context reuse.\n");
         }
     }
+    private void boundaryCheck(File model,StringBuilder report)throws Exception{
+        String completed=args.getString("boundary_context","");
+        String input=args.getString("boundary_prompt",completed);
+        if(completed.isEmpty()||input.isEmpty())throw new AssertionError("Explicit boundary fixture required");
+        GemmaPrompt.Request words=new GemmaPrompt.Request(input,completed,"",Collections.emptyList(),Collections.emptyList());
+        GemmaPrompt.Request mixed=words.withSymbols("",Collections.emptyList());
+        List<String> upper=Arrays.asList("is","to","of");
+        try(GemmaEngine e=new GemmaEngine()){
+            if(!e.ready(model))throw new AssertionError("Model unavailable");
+            List<GemmaPrompt.ScoredWord> old=e.predict(model,words,6,1,upper,()->true);
+            List<GemmaPrompt.ScoredWord> raw=e.predict(model,mixed,6,1,upper,()->true);
+            if(raw.size()>6||raw.isEmpty())throw new AssertionError("Invalid six-candidate budget");
+            List<String> lower=GemmaPrompt.rankGenerated(upper,raw,mixed,3);
+            if(lower.isEmpty()||!".".equals(lower.get(0)))throw new AssertionError("The dominant period was not selectable: "+lower);
+            double bestWord=old.stream().mapToDouble(x->x.logProbability).max().orElse(Double.NEGATIVE_INFINITY);
+            double period=raw.stream().filter(x->".".equals(x.word)).mapToDouble(x->x.logProbability).max().orElse(Double.NEGATIVE_INFINITY);
+            if(!(period>bestWord))throw new AssertionError("Period score not greater than word-only alternatives");
+            report.append("Dominant period score ").append(period).append("; best word-only score ").append(bestWord).append("; lower ").append(lower).append('\n');
+            GemmaPrompt.Request after=new GemmaPrompt.Request(input+".",completed+".","",Collections.emptyList(),Collections.emptyList())
+                .withSymbols(".",Collections.emptyList());
+            List<String> next=GemmaPrompt.rankGenerated(Collections.emptyList(),
+                e.predict(model,after,6,1,Collections.emptyList(),()->true),after,3);
+            if(next.isEmpty()||next.contains("."))throw new AssertionError("Post-mark prediction missing or exact no-op: "+next);
+            report.append("After the period: ").append(next).append('\n');
+            GemmaPrompt.Request prefix=new GemmaPrompt.Request(input+".",completed+".","th",Collections.emptyList(),Arrays.asList("the","this","that"))
+                .withSymbols("",Arrays.asList(".",",","!"));
+            if(prefix.allowSymbols)throw new AssertionError("Symbols enabled inside an active word");
+            List<String> wordsOnly=GemmaPrompt.rankGenerated(Collections.emptyList(),e.predict(model,prefix,6,1,Collections.emptyList(),()->true),prefix,3);
+            if(wordsOnly.isEmpty()||wordsOnly.stream().anyMatch(x->TokenHistory.isSymbol(x)||!GemmaPrompt.compatible(x,"th")))
+                throw new AssertionError("Typed prefix corrupted");
+        }
+        report.append("PASS: actual model scores restore the dominant sentence ending; six-candidate cap, exclusion, post-mark continuation and active-prefix behavior verified.\n");
+    }
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
@@ -547,6 +580,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             File model=store.file();
             if(!LocalModelStore.verify(model))throw new AssertionError("Downloaded bytes failed verification");
             report.append("LFM2.5 230M QAD Q4 bytes and SHA-256 verified; resume exercised: ").append(paused).append('\n');
+            if(args!=null&&"true".equals(args.getString("boundary_only"))){
+                boundaryCheck(model,report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("prefill_only"))){
                 prefillCheck(model,report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;

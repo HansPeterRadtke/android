@@ -76,6 +76,33 @@ bool boundary(const std::string& s) {
         c==']'||c=='['||c=='"'||c=='/'||c==0x2026||c==0x2013||c==0x2014||
         c==0x201c||c==0x201d||c==0xbb||c==0xab;
 }
+// Punctuation and common Unicode symbol runs, never whitespace or mixed
+// lexical tokens. Java validates the full Unicode category before display.
+bool symbolrun(const std::string& s) {
+    size_t i=0;uint32_t c=0;int count=0;bool mark=false;
+    while(i<s.size()){
+        if(!nextcp(s,i,c)||++count>12)return false;
+        bool punctuation=(c>=33&&c<=47)||(c>=58&&c<=64)||(c>=91&&c<=96)||(c>=123&&c<=126)||
+            (c>=0x2010&&c<=0x2027)||(c>=0x2030&&c<=0x205e)||
+            (c>=0x20a0&&c<=0x20cf)||(c>=0x2190&&c<=0x22ff)||
+            (c>=0x2600&&c<=0x27bf)||(c>=0x1f300&&c<=0x1faff)||
+            c==0xa1||c==0xbf||c==0xa7||c==0xab||c==0xbb||c==0xb0||c==0xd7||c==0xf7;
+        if(punctuation)mark=true;
+        else if(c!=0xfe0f&&c!=0xfe0e&&c!=0x200d)return false;
+    }
+    return mark;
+}
+bool naturalSymbol(const std::string& s){
+    if(!symbolrun(s))return false;
+    size_t i=0;uint32_t c=0,first=0;int n=0;bool same=true,expressive=true;
+    while(i<s.size()){
+        if(!nextcp(s,i,c))return false;
+        if(n++==0)first=c;
+        else if(c!=first)same=false;
+        if(c!='?'&&c!='!'&&c!='.'&&c!=0x2026)expressive=false;
+    }
+    return n==1||same||expressive;
+}
 struct Piece {
     std::string raw, word, lower;
     bool starts=false, cont=false, bound=false, eog=false;
@@ -102,7 +129,7 @@ struct Engine {
     llama_model *model=nullptr;llama_context *ctx=nullptr;
     const llama_vocab *vocab=nullptr;
     std::vector<Piece> pieces;
-    std::vector<int> initial, continuations, boundaries;
+    std::vector<int> initial, continuations, boundaries, symbolTokens;
     std::vector<llama_token> cached;
     std::vector<float> logits;
     // Ephemeral, bounded word-path cache. Never persisted, scoped to the
@@ -157,6 +184,7 @@ struct Engine {
             else if(p.cont){p.word=raw;p.lower=fold(raw);}
             if(p.cont)continuations.push_back(id);
             if(p.bound)boundaries.push_back(id);
+            if(!p.eog&&symbolrun(raw))symbolTokens.push_back(id);
         }
         return true;
     }
@@ -229,7 +257,7 @@ struct Engine {
     }
     struct Branch {
         int seq;llama_token next;std::string word;float score;
-        std::vector<llama_token> fixed;int depth=0;int seed=-1;
+        std::vector<llama_token> fixed;int depth=0;int seed=-1;bool symbol=false;
     };
     // Parallel continuations share the *same* cached sentence KV cells.
     // The first step batches all candidates; subsequent steps batch only
@@ -254,7 +282,7 @@ struct Engine {
     }
     bool decode_branches(std::vector<Branch>& active,const std::string& fragment,
                          std::vector<Result>& out,const std::vector<std::string>& protectedWords,int limit,
-                         const std::function<bool()>& current){
+                         const std::function<bool()>& current,std::vector<Result>& symbolOut){
         const int base=int(cached.size());
         auto memory=llama_get_memory(ctx);
         for(auto& b:active)llama_memory_seq_cp(memory,0,b.seq,0,base);
@@ -304,7 +332,10 @@ struct Engine {
                         b.next=b.fixed[b.depth+1];b.score+=float(l[b.next]-z);
                     }else{
                         const float score=b.score+boundary_logprob(l,z);
-                        if(keepword(out,b.word,score,true))rememberFixed(b.word,score);
+                        if(b.symbol){
+                            if(symbolrun(b.word)&&std::isfinite(score))
+                                symbolOut.push_back({b.word,score,true});
+                        }else if(keepword(out,b.word,score,true))rememberFixed(b.word,score);
                         done=true;
                     }
                 }else{
@@ -339,7 +370,9 @@ struct Engine {
     }
     std::vector<Result> predict(const std::string& prompt,const std::string& fragment,
                                 const std::vector<std::string>& candidates,int limit,
-                                const std::function<bool()>& current=[](){return true;}) {
+                                const std::function<bool()>& current=[](){return true;},
+                                bool allowSymbols=false,const std::string& symbolPrefix="",
+                                const std::vector<std::string>& marks={}) {
         metrics=Metrics{};
         auto totalStart=Clock::now();
         auto stage=totalStart;
@@ -403,8 +436,47 @@ struct Engine {
             auto first=t[0];float score=float(logits[first]-z);
             active.push_back({int(active.size()+1),first,w,score,std::move(t),0,-1});
         }
+        // Score real punctuation-only token paths in spare sequences. Word
+        // candidates retain their original budget and pruning rules. A
+        // learned multi-token run is scored as the exact remaining suffix.
+        std::vector<Result> symbolOut;
+        if(allowSymbols&&f.empty()&&!prompt.empty()){
+            std::set<std::string> seen;
+            int scored=0;
+            auto addSymbol=[&](const std::string& full,const std::string& suffix){
+                if(scored>=3||active.size()>=SEQUENCES-1||!symbolrun(full)||!symbolrun(suffix))return false;
+                if(!begins(full,symbolPrefix)||full==symbolPrefix||seen.count(full))return false;
+                auto tokens=tokenize(suffix,false);
+                if(tokens.empty()||tokens.size()>MAX_WORD_TOKENS)return false;
+                std::string reconstructed;
+                for(auto id:tokens)reconstructed+=pieces[id].raw;
+                if(reconstructed!=suffix)return false;
+                auto first=tokens[0];float score=float(logits[first]-z);
+                active.push_back({int(active.size()+1),first,full,score,std::move(tokens),0,-1,true});
+                seen.insert(full);++scored;return true;
+            };
+            // At least one chance for the user's previously observed mark
+            // (including long mixed runs) before selecting open model marks.
+            for(const auto& mark:marks){
+                if(!begins(mark,symbolPrefix)||mark==symbolPrefix)continue;
+                if(addSymbol(mark,mark.substr(symbolPrefix.size())))break;
+            }
+            std::vector<Pick> markPicks;
+            for(int id:symbolTokens){
+                const auto& suffix=pieces[id].raw;
+                if(!naturalSymbol(symbolPrefix+suffix))continue;
+                markPicks.push_back({id,logits[id]});
+            }
+            auto maxMarks=std::min<size_t>(markPicks.size(),12);
+            std::partial_sort(markPicks.begin(),markPicks.begin()+maxMarks,markPicks.end(),
+                [](const Pick& a,const Pick& b){return a.score>b.score;});
+            for(size_t i=0;i<maxMarks&&scored<3;++i){
+                const auto& suffix=pieces[markPicks[i].id].raw;
+                addSymbol(symbolPrefix+suffix,suffix);
+            }
+        }
         metrics.select=elapsed_ns(stage);
-        if(!current()||!decode_branches(active,f,out,protectedWords,limit,current)){metrics.total=elapsed_ns(totalStart);return {};}
+        if(!current()||!decode_branches(active,f,out,protectedWords,limit,current,symbolOut)){metrics.total=elapsed_ns(totalStart);return {};}
         stage=Clock::now();
         std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.score>b.score;});
         // Don't force bizarre continuations simply because six slots exist.
@@ -418,6 +490,9 @@ struct Engine {
             }),out.end());
         }
         if(out.size()>size_t(limit))out.resize(limit);
+        // Return independently scored symbols for final mixed-token ranking.
+        // They do not consume the original six-word decoder result budget.
+        out.insert(out.end(),symbolOut.begin(),symbolOut.end());
         metrics.rank+=elapsed_ns(stage);
         metrics.total=elapsed_ns(totalStart);
         return out;
@@ -480,4 +555,27 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_com_hans_android_adaptivekeyboard
 
 extern "C" JNIEXPORT void JNICALL Java_com_hans_android_adaptivekeyboard_GemmaEngine_nativeConfigurePrefill(JNIEnv*,jclass,jlong ptr,jint chunk){
     if(engine(ptr))engine(ptr)->configurePrefill(int(chunk));
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL Java_com_hans_android_adaptivekeyboard_GemmaEngine_nativePredictTokens(JNIEnv* env,jclass,jlong ptr,jbyteArray prompt,jbyteArray fragment,jobjectArray candidates,jbyteArray symbolPrefix,jobjectArray marks,jint limit,jobject supplier){
+    try{
+        auto p=engine(ptr);if(!p||!supplier)return output(env,{});
+        jclass cls=env->GetObjectClass(supplier);
+        jmethodID method=env->GetMethodID(cls,"getAsBoolean","()Z");
+        env->DeleteLocalRef(cls);
+        if(!method)return nullptr;
+        auto current=[&](){return !env->ExceptionCheck()&&env->CallBooleanMethod(supplier,method)==JNI_TRUE&&!env->ExceptionCheck();};
+        auto read=[&](jobjectArray items){
+            std::vector<std::string> v;
+            if(items)for(int i=0;i<env->GetArrayLength(items)&&i<16;++i){
+                auto item=(jbyteArray)env->GetObjectArrayElement(items,i);
+                v.push_back(bytes(env,item));env->DeleteLocalRef(item);
+            }
+            return v;
+        };
+        auto words=p->predict(bytes(env,prompt),bytes(env,fragment),read(candidates),
+            std::clamp(int(limit),1,12),current,true,bytes(env,symbolPrefix),read(marks));
+        if(env->ExceptionCheck())return nullptr;
+        return output(env,words);
+    }catch(...){if(engine(ptr))engine(ptr)->clear();return env->ExceptionCheck()?nullptr:output(env,{});}
 }

@@ -1,6 +1,56 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.53.0 — statistical learning integrity (December 9, 2026)
+## Current version 0.54.0 — model-scored sentence boundaries (December 9, 2026)
+
+The word-only native inference path discarded punctuation even when the
+model strongly preferred to end a sentence, forcing continuation with
+unlikely words and contributing to repetitive text. This release combines
+the previously isolated punctuation work with the verified 0.53 statistical
+learning and undo fixes. Punctuation and learned symbol runs now compete
+using actual model sequence scores; no punctuation is forced and no bonus
+or blacklist is added. The existing six-candidate cap, cross-row duplicate
+exclusion and independent three-place statistical and model rows remain.
+An active partial word still receives compatible word completions.
+
+The unchanged LFM2.5 230M QAD Q4_0 weights and existing verified local
+model are reused. The learning database remains schema 8; no data reset
+or historical count rewrite is needed.
+
+In the reproduced sentence-ending failure, actual Android inference gave
+the period a score of -0.096581 versus -6.302391 for the best allowed
+word-only alternative. The period became the first lower-row suggestion;
+the next inference after it supplied new-sentence words. All 243 JVM tests
+and eight Android instrumentation checks passed, including statistics,
+learning, migration, diagnostic copy, opening continuation, stable context,
+cancellation/resumption and sentence boundaries. The original emulator
+learning database fingerprint and selected input method were unchanged.
+The signed upgrade APK uses the same signing certificate as 0.53.
+
+A paired synthetic-history host experiment ran 32 sequences of 20
+first-ranked lower-row selections (640 total), contrasting the existing
+personal-context prompt and raw context, each with and without punctuation.
+Every step passed candidate-integrity checks. With the personal prompt,
+word-only inference had 45 repeated word occurrences in 160 words; mixed
+inference had 22 in 141 words, plus 19 punctuation selections. These counts
+are the sum of word occurrences beyond the first occurrence within each
+sequence, not a general linguistic quality metric. Adjacent identical
+words fell from one to zero. Median measured host inference time increased
+from 208.5 to 246.0 ms. The raw-context comparison was 37/160 versus 20/142
+repeated word occurrences, with 18 punctuation selections; raw context
+also produced less appropriate continuations in several examples. The
+existing personal-context prompt is retained, not replaced based on this
+small experiment. The host JNI compatibility build used the same weights
+and an older host llama.cpp API; the actual Android runtime and model
+were separately tested with the pinned Android build.
+
+The reproduced forced-continuation defect is corrected, not every writing
+quality problem: some later predictions remain generic, repetitive or
+awkward. These histories were synthetic, not a copy of the owner's phone
+history, and physical handset behavior and personal-style fidelity remain
+unverified. Private regression evidence is retained under
+/data/var/keyboard-gemma-270m-test/boundary-integration-20261209.
+
+## Version 0.53.0 — statistical learning integrity (December 9, 2026)
 
 The owner reported that the statistical suggestions were also wrong.
 Independent tests reproduced an exact-context ranking error: ten

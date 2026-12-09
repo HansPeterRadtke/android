@@ -27,8 +27,27 @@ final class GemmaPrompt {
     static final class Request {
         final String prompt,completed,fragment;
         final List<Evidence> evidence;final List<String> candidates;
+        final boolean allowSymbols;
+        final String symbolPrefix;
+        final List<String> symbolCandidates;
         Request(String p,String c,String f,List<Evidence> e,List<String> words){
+            this(p,c,f,e,words,false,"",Collections.emptyList());
+        }
+        Request(String p,String c,String f,List<Evidence> e,List<String> words,
+                boolean symbols,String prefix,List<String> marks){
             prompt=p;completed=c;fragment=f;evidence=e;candidates=words;
+            allowSymbols=symbols;symbolPrefix=prefix;symbolCandidates=marks;
+        }
+        Request withSymbols(String prefix,List<String> marks){
+            if(!fragment.isEmpty()||completed.isEmpty())return this;
+            String symbol=TokenHistory.isSymbol(prefix)?prefix:"";
+            List<String> safe=new ArrayList<>();
+            for(String mark:marks){
+                if(safe.size()>=6)break;
+                if(TokenHistory.isSymbol(mark)&&mark.startsWith(symbol)&&!mark.equals(symbol)&&!safe.contains(mark))
+                    safe.add(mark);
+            }
+            return new Request(prompt,completed,fragment,evidence,candidates,true,symbol,Collections.unmodifiableList(safe));
         }
     }
     private static String norm(String s){return TextContext.normalize(Normalizer.normalize(s,Normalizer.Form.NFC));}
@@ -179,10 +198,18 @@ final class GemmaPrompt {
         String repeated=request.fragment.isEmpty()&&norm(completed.previous).equals(norm(completed.beforePrevious))?
             norm(completed.previous):"";
         for(ScoredWord w:generated){
-            if(!PersonalNextWords.valid(w.word)||!Double.isFinite(w.logProbability)||
-                !compatible(w.word,request.fragment))continue;
+            boolean symbol=request.allowSymbols&&request.fragment.isEmpty()&&TokenHistory.isSymbol(w.word)&&
+                w.word.startsWith(request.symbolPrefix)&&!w.word.equals(request.symbolPrefix);
+            if(!Double.isFinite(w.logProbability)||(!symbol&&
+                (!PersonalNextWords.valid(w.word)||!compatible(w.word,request.fragment))))continue;
             String key=norm(w.word);
             if(excluded.contains(key))continue;
+            if(symbol){
+                if(!scores.containsKey(key)||scores.get(key)<w.logProbability){
+                    scores.put(key,w.logProbability);forms.put(key,w.word);
+                }
+                continue;
+            }
             if(!repeated.isEmpty()&&repeated.equals(key)&&
                 request.evidence.stream().noneMatch(e->e.triple>0&&norm(e.word).equals(key)))continue;
             // Fuzzy alternatives require a real dictionary/history candidate.
