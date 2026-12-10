@@ -11,10 +11,24 @@ final class GemmaPrompt {
     static final int MAX_CHARS=1600, MAX_HISTORY=8, MAX_CANDIDATES=12;
     static final class Evidence {
         final String word;final int typed,selected,pair,triple,choices;
+        final int pairManual,pairSelected,tripleManual,tripleSelected;
         final double recent;
         Evidence(String w,int t,int s,int p,int tr,int c,double r){
-            word=w;typed=t;selected=s;pair=p;triple=tr;choices=c;recent=r;
+            this(w,t,s,p,tr,c,r,0,0,0,0);
         }
+        Evidence(String w,int t,int s,int p,int tr,int c,double r,
+                 int pm,int ps,int tm,int ts){
+            word=w;typed=t;selected=s;pair=p;triple=tr;choices=c;recent=r;
+            // Legacy or inconsistent source counts must not be presented as
+            // independently typed observations. Keep the inclusive total.
+            boolean pairValid=pm>=0&&ps>=0&&(long)pm+ps<=p;
+            boolean tripleValid=tm>=0&&ts>=0&&(long)tm+ts<=tr;
+            pairManual=pairValid?pm:0;pairSelected=pairValid?ps:0;
+            tripleManual=tripleValid?tm:0;tripleSelected=tripleValid?ts:0;
+        }
+        int contextManual(){return triple>0?tripleManual:pairManual;}
+        int contextSelected(){return triple>0?tripleSelected:pairSelected;}
+        int contextUnknown(){return contextualCount()-contextManual()-contextSelected();}
         int count(){return Math.max(Math.max(typed,selected),Math.max(pair,triple));}
         int contextualCount(){return triple>0?triple:pair;}
         double bonus(){return Math.min(7,Math.log1p(count())*.6+

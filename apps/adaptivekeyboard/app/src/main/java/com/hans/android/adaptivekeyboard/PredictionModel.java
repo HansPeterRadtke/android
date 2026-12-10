@@ -77,6 +77,25 @@ public final class PredictionModel {
     private final Map<String,java.util.ArrayDeque<String>> recentByPrevious=new HashMap<>();
     private List<String> cachedLegacyOpenings=null;
     private final Map<String,Integer> triples=new HashMap<>();
+    // Exact target-word provenance, already present in schema 8. This does
+    // not infer the origin of older aggregate counts or alter ranking.
+    private static final class Sources {
+        final int manual,selected;
+        Sources(int m,int s){manual=m;selected=s;}
+    }
+    private static final Sources UNKNOWN_SOURCE=new Sources(0,0);
+    private final Map<String,Sources> pairSources=new HashMap<>(),tripleSources=new HashMap<>();
+    private static void setSources(Map<String,Sources> target,String key,int total,int manual,int selected){
+        if(total<=0||manual<0||selected<0||(long)manual+selected>total||manual==0&&selected==0)
+            target.remove(key);
+        else target.put(key,new Sources(manual,selected));
+    }
+    private static void adjustSources(Map<String,Sources> target,String key,int total,boolean selected,int delta){
+        Sources old=target.getOrDefault(key,UNKNOWN_SOURCE);
+        setSources(target,key,total,Math.max(0,old.manual+(selected?0:delta)),
+            Math.max(0,old.selected+(selected?delta:0)));
+    }
+
     // Total observations of each pair for which a preceding word is known.
     private final Map<String,Integer> pairWithContext=new HashMap<>();
     private final Map<String,Integer> choices=new HashMap<>();
@@ -148,12 +167,14 @@ public final class PredictionModel {
         String evicted=null,contextEvicted=null;
         if(!a.isEmpty()) {
             adjust(pairs,key(a,word),1);
+            adjustSources(pairSources,key(a,word),get(pairs,key(a,word)),selected,1);
             rememberNext(a,b,word);
             evicted=PersonalNextWords.append(recentByPrevious.computeIfAbsent(a,
                 k->new java.util.ArrayDeque<>(PersonalNextWords.WINDOW)),word);
         }
         if(!b.isEmpty()&&!a.isEmpty()) {
             adjust(triples,key(b,a,word),1);
+            adjustSources(tripleSources,key(b,a,word),get(triples,key(b,a,word)),selected,1);
             adjust(pairWithContext,key(a,word),1);
             contextEvicted=PersonalNextWords.append(recentByPrevious.computeIfAbsent(
                 recentContextKey(b,a),k->new java.util.ArrayDeque<>(PersonalNextWords.WINDOW)),word);
@@ -208,6 +229,7 @@ public final class PredictionModel {
         if(!e.previous.isEmpty()) {
             PersonalNextWords.undoLast(recentByPrevious.get(e.previous),e.word,e.oldestEvicted);
             adjust(pairs,key(e.previous,e.word),-1);
+            adjustSources(pairSources,key(e.previous,e.word),get(pairs,key(e.previous,e.word)),e.selected,-1);
             if(get(pairs,key(e.previous,e.word))==0) {
                 Set<String> after=nextByPrevious.get(e.previous);
                 if(after!=null)after.remove(e.word);
@@ -217,6 +239,8 @@ public final class PredictionModel {
             PersonalNextWords.undoLast(recentByPrevious.get(recentContextKey(e.beforePrevious,e.previous)),
                 e.word,e.oldestContextEvicted);
             adjust(triples,key(e.beforePrevious,e.previous,e.word),-1);
+            adjustSources(tripleSources,key(e.beforePrevious,e.previous,e.word),
+                get(triples,key(e.beforePrevious,e.previous,e.word)),e.selected,-1);
             adjust(pairWithContext,key(e.previous,e.word),-1);
             if(get(triples,key(e.beforePrevious,e.previous,e.word))==0) {
                 Set<String> after=nextByTwoPrevious.get(key(e.beforePrevious,e.previous));
@@ -240,8 +264,14 @@ public final class PredictionModel {
         if(w.typed>0||w.selected>0)learnedKeys.add(k);else learnedKeys.remove(k);
     }
     public synchronized void restorePair(String a,String word,int count) {
+        restorePair(a,word,count,0,0);
+    }
+    synchronized void restorePair(String a,String word,int count,int manual,int selected) {
         cachedLegacyOpenings=null;
-        if(count>0 && PersonalNextWords.valid(word)){pairs.put(key(a,word),count);rememberNext(a,"",word);}
+        if(count>0 && PersonalNextWords.valid(word)){
+            pairs.put(key(a,word),count);rememberNext(a,"",word);
+            setSources(pairSources,key(a,word),count,manual,selected);
+        }
     }
     public synchronized void restoreRecent(String previous,String serialized) {
         cachedLegacyOpenings=null;
@@ -250,8 +280,12 @@ public final class PredictionModel {
         if(!tokens.isEmpty())recentByPrevious.put(norm(previous),tokens);
     }
     public synchronized void restoreTriple(String b,String a,String word,int count) {
+        restoreTriple(b,a,word,count,0,0);
+    }
+    synchronized void restoreTriple(String b,String a,String word,int count,int manual,int selected) {
         if(count<=0 || !PersonalNextWords.valid(word))return;
         Integer old=triples.put(key(b,a,word),count);
+        setSources(tripleSources,key(b,a,word),count,manual,selected);
         adjust(pairWithContext,key(a,word),count-(old==null?0:old));
         rememberNext(a,b,word);
     }
@@ -295,7 +329,7 @@ public final class PredictionModel {
             else {w.typed=0;w.selected=0;w.lastUsedMs=0;
                 if(w.lexicalSurface!=null)w.surface=w.lexicalSurface;}
         }
-        learnedKeys.clear();pairs.clear();triples.clear();pairWithContext.clear();recentByPrevious.clear();choices.clear();choiceTimes.clear();
+        learnedKeys.clear();pairs.clear();triples.clear();pairSources.clear();tripleSources.clear();pairWithContext.clear();recentByPrevious.clear();choices.clear();choiceTimes.clear();
         latestChoiceByPrefix.clear();rejections.clear();nextByPrevious.clear();
         nextByTwoPrevious.clear();commonPrefixCache.clear();indexDirty=true;
     }
@@ -578,9 +612,12 @@ public final class PredictionModel {
             String surface=w!=null&&w.surface!=null?w.surface:word;
             if(!PersonalNextWords.valid(surface))return;
             int choice=get(choices,key(b,previous,prefix,key))+get(choices,key("","",prefix,key));
+            Sources ps=pairSources.getOrDefault(key(previous,key),UNKNOWN_SOURCE);
+            Sources ts=tripleSources.getOrDefault(key(b,previous,key),UNKNOWN_SOURCE);
             out.putIfAbsent(key,new GemmaPrompt.Evidence(surface,w==null?0:w.typed,
                 w==null?0:w.selected,pair,triple,choice,
-                (triple>0?exactRecency:recency).getOrDefault(key,0.0)));
+                (triple>0?exactRecency:recency).getOrDefault(key,0.0),
+                ps.manual,ps.selected,ts.manual,ts.selected));
         };
         // Same ordering as the six actual personal slots, including old DB
         // opening backfill. Additional exact prefix matches supply evidence
@@ -604,6 +641,33 @@ public final class PredictionModel {
             }
         }
         return new ArrayList<>(out.values());
+    }
+
+    /** Observed exact-context continuations, independently of the upper
+     * row and active fragment. With two preceding words, do not pass off
+     * a different construction's bigram as an observed trigram. */
+    synchronized List<GemmaPrompt.Evidence> observedContextHistory(String prev,String prev2,int limit){
+        limit=Math.max(0,Math.min(12,limit));if(limit==0)return Collections.emptyList();
+        String a=norm(prev),b=norm(prev2);
+        if(a.isEmpty()&&b.isEmpty())a=SENTENCE_START;
+        if(a.isEmpty())return Collections.emptyList();
+        Set<String> next=b.isEmpty()?nextByPrevious.get(a):nextByTwoPrevious.get(key(b,a));
+        if(next==null||next.isEmpty())return Collections.emptyList();
+        Map<String,Double> recent=PersonalNextWords.recentShares(recentByPrevious.get(b.isEmpty()?a:recentContextKey(b,a)));
+        List<GemmaPrompt.Evidence> result=new ArrayList<>();
+        for(String k:next){
+            int pair=get(pairs,key(a,k)),triple=get(triples,key(b,a,k));
+            if((b.isEmpty()?pair:triple)<=0)continue;
+            Word w=words.get(k);String surface=w==null?k:w.surface;
+            if(!PersonalNextWords.valid(surface))continue;
+            Sources ps=pairSources.getOrDefault(key(a,k),UNKNOWN_SOURCE);
+            Sources ts=tripleSources.getOrDefault(key(b,a,k),UNKNOWN_SOURCE);
+            result.add(new GemmaPrompt.Evidence(surface,w==null?0:w.typed,w==null?0:w.selected,
+                pair,triple,0,recent.getOrDefault(k,0.0),ps.manual,ps.selected,ts.manual,ts.selected));
+        }
+        result.sort((x,y)->{int c=Integer.compare(y.contextualCount(),x.contextualCount());
+            return c!=0?c:norm(x.word).compareTo(norm(y.word));});
+        return new ArrayList<>(result.subList(0,Math.min(limit,result.size())));
     }
 
     /** Bounded dictionary lookup for one inserted/deleted/substituted or

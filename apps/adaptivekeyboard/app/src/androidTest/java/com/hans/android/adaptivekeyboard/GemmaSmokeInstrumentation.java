@@ -315,8 +315,13 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             if(!reopened.predictPersonal("","to","go","en",6).equals(Arrays.asList("work","town")))
                 throw new AssertionError("Wrong exact-context ordering after reopen");
             GemmaPrompt.Evidence ev=reopened.gemmaEvidence("","to","go","en").get(0);
-            if(!"work".equals(ev.word)||ev.triple!=10||ev.selected!=10||ev.recent<=.9)
+            if(!"work".equals(ev.word)||ev.triple!=10||ev.selected!=10||ev.recent<=.9||
+                ev.tripleManual!=0||ev.tripleSelected!=10||ev.contextUnknown()!=0)
                 throw new AssertionError("Wrong restored evidence sent to prompt");
+            GemmaPrompt.Evidence town=reopened.observedContextHistory("to","go",12).stream()
+                .filter(x->x.word.equals("town")).findFirst().orElseThrow();
+            if(town.pair!=89||town.pairManual!=89||town.triple!=9||town.tripleManual!=9||town.tripleSelected!=0)
+                throw new AssertionError("Unrelated typed transitions polluted exact source evidence");
             report.append("PASS: exact-context frequency and recency survive reopen; unrelated context cannot reverse ranking. Legacy inclusive counts, selected/manual provenance, timestamp undo, and real persisted recent-window eviction restored.\\n".replace("\\n","\n"));
         }finally{
             db.close();if(!db.awaitClosed(10000))throw new AssertionError("Fixture close timed out");
@@ -353,7 +358,8 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             java.util.concurrent.CountDownLatch loaded=new java.util.concurrent.CountDownLatch(1);
             db.restoreAsync(restored,loaded::countDown);await(loaded);
             if(restored.gemmaEvidence("","the","compare","en").stream().noneMatch(
-                e->e.word.equals("results")&&e.typed==7&&e.selected==2&&e.pair==5&&e.triple==5))
+                e->e.word.equals("results")&&e.typed==7&&e.selected==2&&e.pair==5&&e.triple==5&&
+                e.contextManual()==0&&e.contextSelected()==0&&e.contextUnknown()==5))
                 throw new AssertionError("Legacy inclusive observations changed");
             PredictionModel.Event m=restored.learnTyped("results","the","compare");
             db.persist(m,"results",1);
@@ -371,7 +377,8 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
             java.util.concurrent.CountDownLatch reopened=new java.util.concurrent.CountDownLatch(1);
             db.restoreAsync(again,reopened::countDown);await(reopened);
             if(again.gemmaEvidence("","the","compare","en").stream().noneMatch(
-                e->e.word.equals("results")&&e.typed==9&&e.selected==3&&e.pair==7&&e.triple==7))
+                e->e.word.equals("results")&&e.typed==9&&e.selected==3&&e.pair==7&&e.triple==7&&
+                e.pairManual==1&&e.pairSelected==1&&e.tripleManual==1&&e.tripleSelected==1&&e.contextUnknown()==5))
                 throw new AssertionError("Inclusive observations changed after reopen");
             java.util.concurrent.atomic.AtomicReference<LearningDatabase.LearningStats> value=new java.util.concurrent.atomic.AtomicReference<>();
             java.util.concurrent.CountDownLatch counted=new java.util.concurrent.CountDownLatch(1);
