@@ -130,7 +130,6 @@ struct Metrics {
         return values;
     }
 };
-struct OpenTrace { int seed; std::string fragment,word; float score; };
 struct Engine {
     llama_model *model=nullptr;llama_context *ctx=nullptr;
     const llama_vocab *vocab=nullptr;
@@ -145,15 +144,18 @@ struct Engine {
     void configurePrefill(int n){prefillChunk=std::clamp(n,8,BATCH);clear();}
     Metrics metrics{};
     std::string tracePrompt;
-    std::deque<OpenTrace> openTrace;
     std::deque<Result> fixedTrace;
-    void clearTrace(){openTrace.clear();fixedTrace.clear();tracePrompt.clear();}
+    // Whole-request cache: an intermediate ending does not prove that the
+    // rest of its path was searched. Reuse an open result only when every
+    // input affecting eligibility and pruning is identical.
+    bool resultValid=false,resultSymbols=false;
+    int resultLimit=0;
+    std::string resultFragment,resultSymbolPrefix;
+    std::vector<std::string> resultCandidates,resultMarks;
+    std::vector<Result> resultWords;
+    void clearTrace(){fixedTrace.clear();tracePrompt.clear();resultValid=false;
+        resultWords.clear();resultCandidates.clear();resultMarks.clear();resultFragment.clear();resultSymbolPrefix.clear();}
     void configure(int mode){optimization=std::clamp(mode,0,2);clear();}
-    void rememberOpen(int seed,const std::string& fragment,const std::string& word,float score){
-        if(optimization<2||!std::isfinite(score)||!completeword(word))return;
-        if(openTrace.size()>=128)openTrace.pop_front();
-        openTrace.push_back({seed,fragment,word,score});
-    }
     void rememberFixed(const std::string& word,float score){
         if(optimization<2||!std::isfinite(score)||!completeword(word))return;
         if(fixedTrace.size()>=64)fixedTrace.pop_front();
@@ -288,7 +290,8 @@ struct Engine {
     }
     bool decode_branches(std::vector<Branch>& active,const std::string& fragment,
                          std::vector<Result>& out,const std::vector<std::string>& protectedWords,int limit,
-                         const std::function<bool()>& current,std::vector<Result>& symbolOut){
+                         const std::function<bool()>& current,std::vector<Result>& symbolOut,
+                         std::vector<Result>& observedEnds){
         const int base=int(cached.size());
         auto memory=llama_get_memory(ctx);
         for(auto& b:active)llama_memory_seq_cp(memory,0,b.seq,0,base);
@@ -354,16 +357,16 @@ struct Engine {
                         if(!begins(lower,fragment)&&!compatible(lower+p.lower,fragment))continue;
                         if(l[j]>value){next=j;value=l[j];}
                     }
+                    // Preserve every legal ending actually encountered while
+                    // following the original bounded greedy path. Do not let
+                    // the additional endings change its pruning or batches;
+                    // merge them only after all original paths finish.
+                    if(canEnd)keepword(observedEnds,b.word,b.score+end);
                     if(canEnd&&(next<0||end>=float(value-z)||
                                 (step==MAX_WORD_TOKENS-1&&end>-2.3f))){
-                        const float score=b.score+end;
-                        if(keepword(out,b.word,score))rememberOpen(b.seed,fragment,b.word,score);
-                        done=true;
-                    }else if(next<0||step==MAX_WORD_TOKENS-1){
-                        done=true;
-                    }else{
-                        b.word+=pieces[next].raw;b.score+=float(value-z);b.next=llama_token(next);
-                    }
+                        keepword(out,b.word,b.score+end);done=true;
+                    }else if(next<0||step==MAX_WORD_TOKENS-1){done=true;}
+                    else{b.word+=pieces[next].raw;b.score+=float(value-z);b.next=llama_token(next);}
                 }
                 if(done){llama_memory_seq_rm(memory,b.seq,-1,-1);}
                 else{++b.depth;pending.push_back(std::move(b));}
@@ -389,6 +392,11 @@ struct Engine {
         }
         tracePrompt=prompt;
         metrics.prepare=elapsed_ns(stage);
+        if(!current()){metrics.total=elapsed_ns(totalStart);return {};}
+        if(optimization>=2&&resultValid&&resultFragment==fragment&&resultCandidates==candidates&&
+            resultLimit==limit&&resultSymbols==allowSymbols&&resultSymbolPrefix==symbolPrefix&&resultMarks==marks){
+            metrics.cacheHits=int64_t(resultWords.size());metrics.total=elapsed_ns(totalStart);return resultWords;
+        }
         stage=Clock::now();
         const double z=normalizer(logits.data());
         const auto f=fold(fragment);
@@ -403,18 +411,6 @@ struct Engine {
         std::vector<Branch> active;active.reserve(SEQUENCES-1);
         for(size_t i=0;i<max;++i){
             int id=picks[i].id;
-            // Under a stricter prefix, a previously winning greedy path is
-            // unchanged if its completed word still satisfies that prefix.
-            // Every previously chosen token remains eligible, and stopping
-            // earlier cannot become legal when the prefix gets longer.
-            if(optimization>=2){
-                auto it=std::find_if(openTrace.rbegin(),openTrace.rend(),[&](const OpenTrace& t){
-                    return t.seed==id&&begins(f,t.fragment)&&begins(fold(t.word),f);
-                });
-                if(it!=openTrace.rend()){
-                    keepword(out,it->word,it->score);++metrics.cacheHits;continue;
-                }
-            }
             active.push_back({int(active.size()+1),llama_token(id),
                 bare?pieces[id].raw:pieces[id].word,float(logits[id]-z),{},0,id});
         }
@@ -482,8 +478,10 @@ struct Engine {
             }
         }
         metrics.select=elapsed_ns(stage);
-        if(!current()||!decode_branches(active,f,out,protectedWords,limit,current,symbolOut)){metrics.total=elapsed_ns(totalStart);return {};}
+        std::vector<Result> observedEnds;
+        if(!current()||!decode_branches(active,f,out,protectedWords,limit,current,symbolOut,observedEnds)){metrics.total=elapsed_ns(totalStart);return {};}
         stage=Clock::now();
+        for(const auto& ending:observedEnds)keepword(out,ending.word,ending.score);
         std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.score>b.score;});
         // Don't force bizarre continuations simply because six slots exist.
         // Confirmed history is independent; real spelling candidates remain
@@ -499,6 +497,11 @@ struct Engine {
         // Return independently scored symbols for final mixed-token ranking.
         // They do not consume the original six-word decoder result budget.
         out.insert(out.end(),symbolOut.begin(),symbolOut.end());
+        if(optimization>=2&&current()){
+            resultFragment=fragment;resultCandidates=candidates;resultLimit=limit;
+            resultSymbols=allowSymbols;resultSymbolPrefix=symbolPrefix;resultMarks=marks;
+            resultWords=out;resultValid=true;
+        }
         metrics.rank+=elapsed_ns(stage);
         metrics.total=elapsed_ns(totalStart);
         return out;
