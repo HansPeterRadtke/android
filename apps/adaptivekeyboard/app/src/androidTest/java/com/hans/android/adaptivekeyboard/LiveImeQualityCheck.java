@@ -148,6 +148,22 @@ final class LiveImeQualityCheck {
                 String before=text(i,editor[0]);
                 if(n==0&&!seed.equals(before))throw new AssertionError("Seed text changed before prediction");
                 Candidate c=waitCenter(i,editorId,previousRevision);
+                if(n==0&&(seed.endsWith("\n")||seed.endsWith("\r"))){
+                    String actualPrompt=null,completed=null;
+                    synchronized(PredictionTrace.class){
+                        Deque<?> entries=(Deque<?>)field(PredictionTrace.class,null,"entries");
+                        for(Object entry:entries){
+                            if((Integer)field(entry.getClass(),entry,"revision")!=c.revision)continue;
+                            String detail=(String)field(entry.getClass(),entry,"detail");
+                            for(String line:detail.split("\n")){
+                                if(line.startsWith("Actual model input: "))actualPrompt=new JSONArray("["+line.substring("Actual model input: ".length())+"]").getString(0);
+                                if(line.startsWith("Completed: "))completed=new JSONArray("["+line.substring("Completed: ".length())+"]").getString(0);
+                            }
+                        }
+                    }
+                    if(!seed.equals(completed)||actualPrompt==null||!actualPrompt.endsWith(seed))throw new AssertionError("Actual IME prompt lost line separator");
+                    report.append("PASS: actual first IME prediction retains the exact line separator in its trace.\n");
+                }
                 touch(auto,c.bounds);
                 long end=SystemClock.elapsedRealtime()+5000;String after=before;
                 while(after.equals(before)&&SystemClock.elapsedRealtime()<end){SystemClock.sleep(70);after=text(i,editor[0]);}

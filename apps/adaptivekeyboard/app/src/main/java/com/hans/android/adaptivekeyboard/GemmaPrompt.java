@@ -68,7 +68,14 @@ final class GemmaPrompt {
     static String lastSentences(String text){
         // Walk back over two previous sentence boundaries. A final delimiter
         // is not a new nonempty sentence; retain three actual text sentences.
-        String s=text==null?"":trimTrailing(text);
+        String raw=text==null?"":text;
+        String s=trimTrailing(raw);
+        // Ordinary spaces are represented by the native word-start token.
+        // Explicit line separators are different: they are already part of
+        // the editor's context, and must not disappear before inference.
+        String suffix=raw.substring(s.length());
+        if(suffix.indexOf('\n')<0&&suffix.indexOf('\r')<0)suffix="";
+        if(suffix.length()>=MAX_CHARS)return suffix.substring(suffix.length()-MAX_CHARS);
         int end=s.length(), cut=0, boundaries=0;
         while(end>0&&boundaries<3){
             int k=GrammarTokens.lastSentenceStart(s.substring(0,end));
@@ -83,7 +90,7 @@ final class GemmaPrompt {
             // of empty sentences. Skip the entire run while walking backward.
             while(end>0&&".!?\n\r".indexOf(s.charAt(end-1))>=0)end--;
         }
-        int limited=Math.max(cut,s.length()-MAX_CHARS);
+        int limited=Math.max(cut,s.length()+suffix.length()-MAX_CHARS);
         if(limited>cut){
             int at=limited;
             while(at<s.length()&&!Character.isWhitespace(s.charAt(at)))at++;
@@ -92,7 +99,7 @@ final class GemmaPrompt {
         }
         int start=Math.min(s.length(),limited);
         while(start<s.length()&&Character.isWhitespace(s.charAt(start)))start++;
-        return s.substring(start);
+        return s.substring(start)+suffix;
     }
     private static String trimTrailing(String s){
         int n=s.length();

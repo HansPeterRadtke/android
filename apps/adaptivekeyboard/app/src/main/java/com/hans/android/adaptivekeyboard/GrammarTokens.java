@@ -85,7 +85,7 @@ public final class GrammarTokens {
         int cursor = end - 1;
         while (cursor >= 0) {
             char c = before.charAt(cursor);
-            if (c == '\n' || !(Character.isWhitespace(c) || Character.isSpaceChar(c)
+            if (c == '\n' || c == '\r' || !(Character.isWhitespace(c) || Character.isSpaceChar(c)
                     || "\"'’“”«»‹›)]".indexOf(c) >= 0)) {
                 break;
             }
@@ -93,7 +93,7 @@ public final class GrammarTokens {
         }
         if(cursor<0)return true;
         char c=before.charAt(cursor);
-        if(c=='\n')return true;
+        if(c=='\n'||c=='\r')return true;
         if(c=='?'||c=='!')return true;
         return c=='.'&&realPeriod(before,cursor);
     }
@@ -102,7 +102,7 @@ public final class GrammarTokens {
         int start=0;
         for(int i=0;i<text.length();i++) {
             char c=text.charAt(i);
-            if(c=='\n'||c=='!'||c=='?')start=i+1;
+            if(c=='\n'||c=='\r'||c=='!'||c=='?')start=i+1;
             else if(c=='.'&&realPeriod(text,i))start=i+1;
         }
         return start;

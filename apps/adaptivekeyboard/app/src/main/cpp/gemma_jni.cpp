@@ -51,6 +51,12 @@ std::string fold(const std::string& s) {
 }
 bool begins(const std::string& a,const std::string& b){return a.size()>=b.size()&&a.compare(0,b.size(),b)==0;}
 bool compatible(const std::string& a,const std::string& b){return begins(a,b)||begins(b,a);}
+// A retained line separator (and its indentation) already separates
+// the word from the preceding text. Do not score a fictional extra space.
+bool separated(const std::string& prompt){
+    if(prompt.empty())return true;
+    char c=prompt.back();return c==' '||c=='\t'||c=='\n'||c=='\r';
+}
 bool letter(uint32_t c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>=0xc0&&c<=0x24f&&c!=0xd7&&c!=0xf7)||c==0x1e9e;}
 bool wordchars(const std::string& s,bool first) {
     if(s.empty()||s.size()>180)return false;
@@ -386,7 +392,7 @@ struct Engine {
         stage=Clock::now();
         const double z=normalizer(logits.data());
         const auto f=fold(fragment);
-        const bool bare=prompt.empty();
+        const bool bare=separated(prompt);
         std::vector<Pick> picks;const auto& source=bare?continuations:initial;
         for(int id:source){const auto& p=pieces[id];
             if(p.eog||!compatible(p.lower,f)||(bare&&!wordchars(p.raw,true)))continue;

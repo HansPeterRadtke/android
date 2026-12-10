@@ -552,6 +552,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
+            if(args!=null&&"true".equals(args.getString("line_context_only"))){
+                LineContextCheck.run(getTargetContext(),report);
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("prompt_history_causal_only"))){
                 PromptHistoryCausalCheck.run(getTargetContext(),report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
