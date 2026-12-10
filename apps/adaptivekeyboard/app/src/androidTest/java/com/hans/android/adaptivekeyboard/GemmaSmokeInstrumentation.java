@@ -545,6 +545,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
+            if(args!=null&&"true".equals(args.getString("live_quality_only"))){
+                LiveImeQualityCheck.run(this,report,args.getString("live_seed","I love watching animated pictures because "));
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("statistics_only"))){
                 statisticalIntegrityCheck(report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
