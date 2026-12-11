@@ -179,3 +179,20 @@ this source change.
 Voice Agent 0.6.11 and Android03 1.6.12 distinguish a failed recognition
 segment from silence. See [incomplete speech review](docs/incomplete-speech-review-2026-12-03.md).
 These are candidate source versions, not an installed live release.
+
+## Current source candidate: live microphone continuity
+
+Voice Agent 0.6.12 and Android03 1.6.13 bind each live capture to its
+original authenticated transport. A detected queue overflow, failed send,
+microphone failure after accepted media, or socket replacement stops the
+capture rather than finalizing discontinuous speech on a different socket.
+The warning persists until a deliberately started capture accepts audio.
+This does not guarantee delivery of queued frames or recover audio that
+never reached the server. Manual recording ownership is unchanged.
+
+Both offline debug APKs build with Gradle 8.6. The Android03 suite passes
+143 tests and the Voice Agent suite passes 162, including eight capture
+fence cases in each. The private candidate APK signatures and version
+metadata were verified. A compatible receiver, physical handset and
+actual live speech round trip still require acceptance; neither app has
+been deployed by this qualification.

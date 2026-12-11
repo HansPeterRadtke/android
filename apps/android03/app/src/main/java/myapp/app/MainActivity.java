@@ -167,7 +167,9 @@ public class MainActivity extends Activity {
   private volatile int nextSeq = 0;
   private volatile long droppedLiveFrames = 0L;
   private volatile long droppedPlaybackChunks = 0L;
-  private Thread uplinkThread;
+  private volatile Thread uplinkThread;
+  private volatile VoiceLiveCaptureFence<WebSocket> liveCaptureFence;
+  private volatile boolean liveCaptureInterrupted;
 
   private volatile WebSocket webSocket;
   private final AtomicBoolean wsConnecting = new AtomicBoolean(false);
@@ -616,7 +618,29 @@ public class MainActivity extends Activity {
           "Previous audio is still being saved or uploaded; retry after it finishes.");
       return;
     }
+    if (running.get()) return;
+    // The old recorder may still be releasing its device or final boundary.
+    // Never let its Stop or failure clear the state of a new recording.
+    if (uplinkThread != null && uplinkThread.isAlive()) {
+      captureStartPending = false;
+      setForegroundMode(ForegroundMode.REVIEW, getString(R.string.voice_capture_finishing_previous));
+      return;
+    }
+    final VoiceLiveCaptureFence<WebSocket> newFence;
+    synchronized (connectionTracker) {
+      long generation = connectionTracker.currentGeneration();
+      newFence = autoTranscribe ? VoiceLiveCaptureFence.bind(generation, webSocket,
+          connectionTracker.hasHello(generation)) : null;
+    }
+    if (autoTranscribe && newFence == null) {
+      captureStartPending = true;
+      connectionWanted.set(true);
+      setForegroundMode(ForegroundMode.CONNECTING, getString(R.string.detail_connecting));
+      connectWebSocket();
+      return;
+    }
     if (!running.compareAndSet(false, true)) return;
+    liveCaptureFence = newFence;
     captureStartPending = false;
     stopRequested = false;
     nextSeq = 0;
@@ -1377,34 +1401,80 @@ public class MainActivity extends Activity {
     }
   }
 
-  private boolean sendAudioFrame(byte[] pcm, int len) {
-    final long generation = connectionTracker.currentGeneration();
-    WebSocket socket = webSocket;
-    if (socket == null || !connectionTracker.hasHello(generation)
-        || socket != webSocket || len <= 0) return false;
-    if (!ConnectionPolicy.shouldSendAudio(socket.queueSize(), appConfig.maxQueuedAudioBytes)) {
-      droppedLiveFrames += 1L;
-      return false;
+  private boolean sendAudioFrame(VoiceLiveCaptureFence<WebSocket> capture, byte[] pcm, int len) {
+    synchronized (connectionTracker) {
+      long generation = connectionTracker.currentGeneration();
+      return capture.enqueueFrame(generation,webSocket,connectionTracker.hasHello(generation),
+          len,appConfig.maxQueuedAudioBytes,capture.socket::queueSize,
+          () -> capture.socket.send(ByteString.of(pcm,0,len)));
     }
-    if (!connectionTracker.hasHello(generation) || socket != webSocket) return false;
-    boolean sent = socket.send(ByteString.of(pcm, 0, len));
-    if (!sent) droppedLiveFrames += 1L;
-    return sent;
+  }
+
+  private boolean finishLiveCapture(VoiceLiveCaptureFence<WebSocket> capture) throws Exception {
+    JSONObject boundary = new JSONObject();
+    boundary.put("type","end_utterance");
+    boundary.put("reason","capture_stopped");
+    boundary.put("seq",nextSeq);
+    synchronized (connectionTracker) {
+      long generation = connectionTracker.currentGeneration();
+      return capture.finish(generation,webSocket,connectionTracker.hasHello(generation),
+          () -> capture.socket.send(boundary.toString()));
+    }
+  }
+
+  private void interruptLiveCapture(VoiceLiveCaptureFence<WebSocket> capture, String reason) {
+    if (liveCaptureFence != capture) return;
+    capture.interrupt();
+    running.set(false);
+    captureStartPending = false;
+    liveCaptureInterrupted = true;
+    boolean closeOwned = false;
+    synchronized (connectionTracker) {
+      long generation = connectionTracker.currentGeneration();
+      if (capture.ownsTransport(generation,webSocket)) {
+        // Abort only the discontinuous recording's original socket. A new
+        // authenticated socket may already be available for history/review.
+        webSocket = null;
+        wsConnecting.set(false);
+        connectionTracker.onClosed(generation);
+        closeOwned = true;
+      }
+    }
+    appendDiagnostic("Live microphone continuity lost: " + reason);
+    if (closeOwned) {
+      // The upgraded receiver preserves actually received unfinished speech
+      // on disconnect as review-only; this is NOT proof of lossless capture.
+      try { capture.socket.cancel(); } catch (RuntimeException ignored) {}
+      if (connectionWanted.get()) scheduleReconnect(capture.generation,false);
+    }
+    runOnUiThread(() -> {
+      if (isDestroyed() || liveCaptureFence != capture || !liveCaptureInterrupted) return;
+      startButton.setText(R.string.start_recording);
+      setForegroundMode(ForegroundMode.REVIEW,"");
+      updateServiceHealth();
+      updateTranscriptPanel();
+    });
   }
 
   private void ensureUplinkThread() {
     if (uplinkThread != null && uplinkThread.isAlive()) return;
-    uplinkThread = new Thread(this::uplinkLoop, "voice-uplink");
+    final VoiceLiveCaptureFence<WebSocket> capture = liveCaptureFence;
+    final boolean manual = manualCaptureFinalizationInFlight.get();
+    if (!running.get() || (!manual && capture == null)) return;
+    uplinkThread = new Thread(() -> uplinkLoop(capture,manual), "voice-uplink");
     uplinkThread.start();
   }
 
-  private void uplinkLoop() {
+  private void uplinkLoop(VoiceLiveCaptureFence<WebSocket> liveCapture, boolean manual) {
     AudioRecord recorder = null;
     AudioRouteController route = null;
     try {
       if (!hasRequiredAudioPermissions()) {
         running.set(false);
         setForegroundMode(ForegroundMode.PERMISSION, null);
+        runOnUiThread(() -> {
+          if (!isDestroyed() && !running.get()) startButton.setText(R.string.start_recording);
+        });
         return;
       }
       AudioInputOption selectedInput = selectPreferredInput();
@@ -1428,6 +1498,7 @@ public class MainActivity extends Activity {
       appendDiagnostic("Microphone active: " + currentMicrophoneLabel + " at " + captureRate + " Hz");
       int samplesPerChunk = Math.max(1, captureRate * appConfig.frameMs / 1000);
       short[] capture = new short[samplesPerChunk];
+      boolean firstMediaAccepted = false;
       while (running.get()) {
         int got = readFully(recorder, capture, samplesPerChunk);
         if (!running.get()) break;
@@ -1439,9 +1510,12 @@ public class MainActivity extends Activity {
           lastLevelUiMs = now;
           updateServiceHealth();
         }
-        if (!VoiceManualCaptureEpochPolicy.captureIsManual(
-            manualCaptureFinalizationInFlight.get())) {
-          sendAudioFrame(pcm, pcm.length);
+        if (!manual) {
+          if (!sendAudioFrame(liveCapture,pcm,pcm.length)) {
+            droppedLiveFrames += 1L;
+            interruptLiveCapture(liveCapture,"frame_not_queued");
+            break;
+          }
         } else {
           // This capture started in explicit manual mode. A settings toggle
           // while Stop awaits its save callback must not upload these bytes.
@@ -1456,22 +1530,34 @@ public class MainActivity extends Activity {
             break;
           }
         }
+        // The old loss warning must survive a failed attempt to restart.
+        // Clear it only after this explicitly started recording accepted PCM.
+        if (!firstMediaAccepted) {
+          firstMediaAccepted = true;
+          liveCaptureInterrupted = false;
+          updateServiceHealth();
+        }
         nextSeq += 1;
       }
-      if (!VoiceManualCaptureEpochPolicy.captureIsManual(
-          manualCaptureFinalizationInFlight.get()))
-        sendControl("end_utterance", "capture_stopped", nextSeq, 0.0, 0.0);
+      if (!manual && !liveCapture.interrupted() && !finishLiveCapture(liveCapture))
+        interruptLiveCapture(liveCapture,"final_boundary_not_queued");
     } catch (Exception failure) {
+      // Setup failure before any accepted media has no interrupted audio
+      // to recover. Do not disconnect unrelated playback just for that.
+      if (!manual && liveCapture != null && !liveCapture.interrupted() && liveCapture.hasFrames())
+        interruptLiveCapture(liveCapture,"microphone_or_transport_failure");
       running.set(false);
       setForegroundMode(ForegroundMode.MICROPHONE_ERROR, null);
       appendDiagnostic("Microphone failed: " + failure.getClass().getSimpleName() + " " + failure.getMessage());
-      runOnUiThread(() -> startButton.setText(R.string.start_conversation));
+      runOnUiThread(() -> {
+        if (!isDestroyed() && !running.get()) startButton.setText(R.string.start_conversation);
+      });
     } finally {
       releaseAudioEffects();
       try { if (recorder != null) recorder.stop(); } catch (Exception ignored) {}
       try { if (recorder != null) recorder.release(); } catch (Exception ignored) {}
       try { if (route != null) route.release(); } catch (Exception ignored) {}
-      if (manualCaptureFinalizationInFlight.get())
+      if (manual && manualCaptureFinalizationInFlight.get())
         mainHandler.post(this::finishManualRecordingCapture);
       updateServiceHealth();
     }
@@ -2618,6 +2704,11 @@ public class MainActivity extends Activity {
             value=getString(R.string.health_strip_checking);
         }
       }
+      // Reconnecting may restore normal service health, but it does not
+      // restore audio which never reached the old socket. Keep this visible
+      // until the user deliberately starts a new capture.
+      if (liveCaptureInterrupted) value = getString(R.string.voice_capture_gap)
+          + (value.isEmpty() ? "" : "\n" + value);
       componentHealthView.setText(value);
       componentHealthView.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
     });

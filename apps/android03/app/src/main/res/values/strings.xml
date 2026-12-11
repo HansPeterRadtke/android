@@ -84,6 +84,8 @@
     <string name="server_error">The voice service reported an error.</string>
     <string name="voice_speaker_review_required">The voice service cannot verify who was speaking. Check the transcript and press Send to confirm.</string>
     <string name="voice_classifier_review_required">The voice service could not tell whether you finished speaking. Check the transcript and press Send when ready.</string>
+    <string name="voice_capture_gap">Microphone recording interrupted. Some audio may not have reached the server. Review any retained message before starting again.</string>
+    <string name="voice_capture_finishing_previous">Previous recording is still stopping. Start again when it has finished.</string>
     <string name="voice_incomplete_recognition_review_required">Some speech could not be transcribed. Play your recording and check or fill in the missing words before sending.</string>
     <string name="voice_restored_review_required">This unsent message was restored after reconnecting. Check the transcript and press Send to confirm.</string>
     <string name="voice_speech_send_reconnect">The message was not sent. Check the transcript and press Send after reconnecting.</string>
