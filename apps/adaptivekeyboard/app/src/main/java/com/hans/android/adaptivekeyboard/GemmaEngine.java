@@ -82,17 +82,14 @@ final class GemmaEngine implements AutoCloseable {
         if(!ready(file)||(current!=null&&!current.getAsBoolean()))return Collections.emptyList();
         try{
             if(editorEpoch!=epoch){clear();editorEpoch=epoch;}
-            java.util.Set<String> already=new java.util.HashSet<>();
-            for(String word:confirmed)already.add(TextContext.normalize(word));
-            List<String> scoring=new ArrayList<>();
-            for(String word:request.candidates)if(!already.contains(TextContext.normalize(word)))scoring.add(word);
+            // The six neural alternatives are independent of the displayed
+            // statistical row. Exclusion happens only after model ranking.
+            List<String> scoring=new ArrayList<>(request.candidates);
             byte[][] choices=new byte[scoring.size()][];
             for(int i=0;i<choices.length;i++)choices[i]=utf8(scoring.get(i));
             byte[][] raw;
             if(request.allowSymbols){
-                List<String> marks=new ArrayList<>();
-                for(String mark:request.symbolCandidates)
-                    if(!already.contains(TextContext.normalize(mark)))marks.add(mark);
+                List<String> marks=new ArrayList<>(request.symbolCandidates);
                 byte[][] encodedMarks=new byte[marks.size()][];
                 for(int i=0;i<marks.size();i++)encodedMarks[i]=utf8(marks.get(i));
                 raw=nativePredictTokens(handle,utf8(request.prompt),utf8(request.fragment),choices,
