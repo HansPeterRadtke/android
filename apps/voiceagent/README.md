@@ -196,3 +196,16 @@ fence cases in each. The private candidate APK signatures and version
 metadata were verified. A compatible receiver, physical handset and
 actual live speech round trip still require acceptance; neither app has
 been deployed by this qualification.
+
+## Current source candidate: playback continuity (December 12)
+
+Voice Agent 0.6.13 and Android03 1.6.14 separate the bytes queued to a
+specific AudioTrack from the confirmed playback position. Pause/resume
+uses that confirmed position, static replay drains the final output,
+and a live completion receipt requires a contiguous confirmed prefix
+covering the entire received stream. Head resets, out-of-range evidence,
+unplayed queues and skipped audio do not certify delivery. Completion
+captures the original immutable stream identity under the player lock
+before any replacement. These source-level rules do not establish
+physical loudspeaker audibility, actual phone behavior or installed
+voice-chain recovery.

@@ -62,6 +62,7 @@ final class VoicePcmPlayerView extends LinearLayout {
   private final MaterialButton forward;
   private final SeekBar seek;
   private AudioTrack track;
+  private final VoicePlaybackProgress progress = new VoicePlaybackProgress(SAMPLE_WIDTH * CHANNELS);
   private Thread thread;
   private volatile boolean playing;
   private volatile boolean streamOpen;
@@ -161,6 +162,7 @@ final class VoicePcmPlayerView extends LinearLayout {
       startedSerial = serial;
       stopTrackLocked();
       buffer.replace(null);
+      progress.reset();
       positionBytes = 0;
       streamOpen = true;
       remoteCancelable = cancelable;
@@ -182,7 +184,8 @@ final class VoicePcmPlayerView extends LinearLayout {
     boolean autoStart;
     long expectedSerial;
     synchronized (lock) {
-      ok = buffer.appendBounded(pcm, maxBytes);
+      ok = (pcm == null || pcm.length % (SAMPLE_WIDTH * CHANNELS) == 0)
+          && buffer.appendBounded(pcm, maxBytes);
       autoStart = ok && autoStartPolicy.shouldStart(bytesToMs(buffer.bytes()), !streamOpen);
       expectedSerial = serial;
     }
@@ -242,6 +245,7 @@ final class VoicePcmPlayerView extends LinearLayout {
       autoStartPolicy = new VoiceStreamingPlaybackPolicy(false);
       stopTrackLocked();
       buffer.replace(pcm);
+      progress.reset();
       positionBytes = 0;
     }
     setVisibility(pcm != null && pcm.length > 0 ? VISIBLE : GONE);
@@ -252,7 +256,22 @@ final class VoicePcmPlayerView extends LinearLayout {
   boolean hasAudio() { synchronized (lock) { return buffer.bytes() > 0; } }
   boolean isStreamOpen() { return streamOpen; }
   int availableMs() { synchronized (lock) { return bytesToMs(buffer.bytes()); } }
-  int currentMs() { return bytesToMs(positionBytes); }
+  int currentMs() {
+    synchronized (lock) {
+      if (playing && track != null) {
+        observePlaybackLocked();
+        return bytesToMs(progress.playedPosition());
+      }
+      return bytesToMs(positionBytes);
+    }
+  }
+
+  private void observePlaybackLocked() {
+    try { if (track != null) progress.observe(track.getPlaybackHeadPosition()); }
+    catch (IllegalStateException ignored) {
+      // Retain the last confirmed head, never infer unheard frames.
+    }
+  }
 
   private void toggle() {
     if (playing) pausePlaying(); else startPlaying();
@@ -268,12 +287,13 @@ final class VoicePcmPlayerView extends LinearLayout {
       // user stops listening or a replacement stream has taken ownership.
       if (expectedSerial >= 0L
           && !VoiceStreamingPlaybackPolicy.isCurrentStart(expectedSerial, serial)) return;
-      if (buffer.bytes() == 0 && !streamOpen) return;
+      if (playing || (buffer.bytes() == 0 && !streamOpen)) return;
       autoStartPolicy.suppressPendingAutoStart();
       if (positionBytes >= buffer.bytes() && !streamOpen) positionBytes = 0;
       serial++;
       playing = true;
       stopTrackLocked();
+      progress.begin(positionBytes);
       initTrackLocked();
       track.play();
       long mine = serial;
@@ -288,6 +308,11 @@ final class VoicePcmPlayerView extends LinearLayout {
       playing = false;
       serial++;
       try { if (track != null) track.pause(); } catch (Exception ignored) {}
+      observePlaybackLocked();
+      // The write cursor includes audio not yet heard. Recreate the track
+      // from the last confirmed played position, not its queued position.
+      positionBytes = progress.playedPosition();
+      stopTrackLocked();
     }
     updateUi();
   }
@@ -311,6 +336,7 @@ final class VoicePcmPlayerView extends LinearLayout {
       serial++;
       stoppedSerial = serial;
       positionBytes = 0;
+      progress.reset();
       stopTrackLocked();
     }
     if (hide && serial == stoppedSerial) setVisibility(GONE);
@@ -324,10 +350,12 @@ final class VoicePcmPlayerView extends LinearLayout {
   private void seekToMs(int value) {
     int target = VoicePlayerMath.clampMs(value, availableMs());
     synchronized (lock) {
+      if (playing) observePlaybackLocked();
       positionBytes = aligned(msToBytes(target));
       if (playing) {
         serial++;
         stopTrackLocked();
+        progress.begin(positionBytes);
         initTrackLocked();
         track.play();
         long mine = serial;
@@ -340,111 +368,102 @@ final class VoicePcmPlayerView extends LinearLayout {
 
   private void playbackLoop(long mine) {
     byte[] chunk = new byte[Math.max(960, sampleRate * SAMPLE_WIDTH / 20)];
-    boolean naturalFinish = false;
-    boolean audiblePlaybackComplete = false;
+    boolean hide = false;
+    PlaybackTargetListener audibleReceipt = null;
+    VoicePlaybackTarget receiptTarget = null;
     boolean playbackFailed = false;
     boolean failureWasLive = false;
     VoicePlaybackTarget failedTarget = null;
     long failureSerial = -1L;
     VoicePlaybackWriteHealth writeHealth = new VoicePlaybackWriteHealth();
     try {
-      while (playing && serial == mine) {
-        int got;
-        synchronized (lock) { got = buffer.copyFrom(positionBytes, chunk); }
+      playback: while (playing && serial == mine) {
+        final AudioTrack target;
+        final int got;
+        final boolean awaitingMedia;
+        synchronized (lock) {
+          if (!playing || serial != mine || track == null) break;
+          target = track;
+          got = buffer.copyFrom(positionBytes, chunk);
+          awaitingMedia = streamOpen;
+        }
         if (got > 0) {
-          AudioTrack target;
-          synchronized (lock) {
-            if (!playing || serial != mine || track == null) break;
-            target = track;
-          }
           int written;
           try {
             written = target.write(chunk, 0, got, AudioTrack.WRITE_BLOCKING);
           } catch (IllegalStateException failure) {
-            // A simultaneous explicit stop/replacement is checked by serial
-            // below. Otherwise a failed Android output write is an error,
-            // never silently the equivalent of zero audible samples.
             written = AudioTrack.ERROR_INVALID_OPERATION;
           }
           synchronized (lock) {
             if (serial != mine || target != track || !playing) break;
-            try {
-              written = writeHealth.check(written, true);
-            } catch (IllegalStateException outputFailure) {
-              // Do not acknowledge playback on an unavailable speaker or
-              // cancel SWAAG's unrelated model work. Invalidate the stream
-              // and notify the UI only if this is still the active playback.
-              playbackFailed = true;
-              failureWasLive = remoteCancelable;
-              failedTarget = remoteTarget;
-              remoteTarget = null;
-              playing = false;
-              streamOpen = false;
-              remoteCancelable = false;
-              playbackCompletionSent = false;
-              autoStartPolicy.suppressPendingAutoStart();
-              serial++;
-              failureSerial = serial;
-              stopTrackLocked();
-              break;
-            }
-            if (written > 0) positionBytes += written;
+            written = writeHealth.check(written, true);
+            progress.written(written, got);
+            positionBytes += written;
+            observePlaybackLocked();
           }
-          if (written == 0) Thread.sleep(15L); // transient backpressure, no spin
-        } else if (streamOpen) {
+          if (written == 0) Thread.sleep(15L);
+        } else if (awaitingMedia) {
           Thread.sleep(15L);
         } else {
-          // The last AudioTrack.write only QUEUES the samples. Do not mark
-          // an answer delivered until Android's playback head has played them.
-          if (remoteCancelable && positionBytes > 0) {
-            long deadline = SystemClock.elapsedRealtime() + 5000L;
-            while (playing && serial == mine && SystemClock.elapsedRealtime() < deadline) {
-              int playedFrames;
-              synchronized (lock) {
-                if (serial != mine || track == null || !playing) break;
-                try { playedFrames = track.getPlaybackHeadPosition(); }
-                catch (IllegalStateException stopped) { break; }
-              }
-              if (VoicePlaybackCompletionPolicy.allFramesPlayed(
-                  positionBytes, playedFrames, SAMPLE_WIDTH * CHANNELS)) {
-                audiblePlaybackComplete = true;
+          // All players must drain the actual track, including static
+          // replay. AudioTrack's head is relative to this track's start.
+          long deadline = SystemClock.elapsedRealtime() + 5000L;
+          while (true) {
+            synchronized (lock) {
+              if (serial != mine || track != target || !playing) break;
+              observePlaybackLocked();
+              int total = buffer.bytes();
+              // A final append and end marker may race the empty-buffer
+              // observation. Do not drain or acknowledge before writing it.
+              if (streamOpen || positionBytes < total) continue playback;
+              if (progress.drained(total)) {
+                boolean complete = progress.wholeStreamPlayed(total);
+                if (complete && remoteCancelable && !playbackCompletionSent) {
+                  playbackCompletionSent = true;
+                  audibleReceipt = playbackCompletedListener;
+                  receiptTarget = remoteTarget;
+                }
+                // A manual seek may intentionally skip audio; never call
+                // that a full live reply or hide its incomplete controls.
+                hide = autoHideAfterNaturalFinish && (!remoteCancelable || complete);
+                positionBytes = progress.playedPosition();
+                playing = false;
+                stopTrackLocked();
                 break;
               }
-              Thread.sleep(15L);
+              if (SystemClock.elapsedRealtime() >= deadline)
+                throw new IllegalStateException("Speaker playback head did not drain");
             }
-            naturalFinish = audiblePlaybackComplete;
-          } else {
-            // Manual replay/local audio has no canonical completion receipt.
-            naturalFinish = true;
+            Thread.sleep(15L);
           }
-          playing = false;
           break;
+        }
+      }
+    } catch (IllegalStateException outputFailure) {
+      synchronized (lock) {
+        if (serial == mine && playing) {
+          observePlaybackLocked();
+          positionBytes = progress.playedPosition();
+          playbackFailed = true;
+          failureWasLive = remoteCancelable;
+          failedTarget = remoteTarget;
+          remoteTarget = null;
+          playing = false;
+          streamOpen = false;
+          remoteCancelable = false;
+          playbackCompletionSent = false;
+          autoStartPolicy.suppressPendingAutoStart();
+          serial++;
+          failureSerial = serial;
+          stopTrackLocked();
         }
       }
     } catch (InterruptedException ignored) {
       Thread.currentThread().interrupt();
     } finally {
-      final boolean hide = naturalFinish && autoHideAfterNaturalFinish;
-      PlaybackTargetListener onComplete = null;
-      VoicePlaybackTarget completedTarget = null;
-      if (audiblePlaybackComplete) {
-        synchronized (lock) {
-          if (serial == mine && !playbackCompletionSent && remoteCancelable) {
-            playbackCompletionSent = true;
-            onComplete = playbackCompletedListener;
-            completedTarget = remoteTarget;
-          }
-        }
-      }
-      final PlaybackTargetListener audibleReceipt = onComplete;
-      final VoicePlaybackTarget receiptTarget = completedTarget;
       if (audibleReceipt != null && receiptTarget != null) {
-        // The proof was captured only while this serial owned playback.
-        // Later stream replacement must not erase an already heard reply.
-        // MainActivity independently fences any UI change to the current
-        // stream and acknowledges only the captured immutable tuple.
-        // Persist the captured proof immediately on this worker, before
-        // posting UI work which could disappear when the Activity dies.
+        // Proof and immutable identity were captured under the same lock
+        // before any replacement. Persist without awaiting a UI callback.
         audibleReceipt.onTarget(receiptTarget);
       }
       if (playbackFailed) {
@@ -452,13 +471,12 @@ final class VoicePcmPlayerView extends LinearLayout {
         final boolean affectedLiveStream = failureWasLive;
         final VoicePlaybackTarget affectedTarget = failedTarget;
         final PlaybackFailureListener listener = playbackFailureListener;
-        if (listener != null) {
-          handler.post(() -> {
-            if (serial == failedSerial) listener.onFailure(affectedLiveStream, affectedTarget);
-          });
-        }
+        if (listener != null) handler.post(() -> {
+          if (serial == failedSerial) listener.onFailure(affectedLiveStream, affectedTarget);
+        });
       }
-      post(() -> { if (hide && serial == mine) setVisibility(GONE); updateUi(); });
+      final boolean hideCurrent = hide;
+      post(() -> { if (hideCurrent && serial == mine) setVisibility(GONE); updateUi(); });
     }
   }
 
