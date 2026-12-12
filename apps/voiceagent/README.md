@@ -209,3 +209,13 @@ captures the original immutable stream identity under the player lock
 before any replacement. These source-level rules do not establish
 physical loudspeaker audibility, actual phone behavior or installed
 voice-chain recovery.
+
+Private qualification of the shared playback source: all 153 Android03
+and 172 Voice Agent unit tests pass; both debug APKs build and their
+signatures and version metadata verify. A fresh unpaired AOSP API 34
+emulator, with network disabled before installation, ran three actual
+Android03 AudioTrack UI tests successfully: pause/resume reaches the
+original immutable full-stream receipt, forward seek does not certify
+the skipped prefix, and static replay drains before completion. Synthetic
+PCM and virtual audio are not owner speech, a real acoustic listening
+test, a physical handset, or end-to-end live assistant acceptance.
