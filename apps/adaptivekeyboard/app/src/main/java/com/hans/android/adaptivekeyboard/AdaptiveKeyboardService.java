@@ -82,6 +82,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     private long uiKeyTotalNs,uiKeyMaxNs,uiCommitTotalNs,uiCommitMaxNs;
     private int uiKeyCount,uiSelectionUpdates,uiSnapshotCount;
     private int lastCandidateRevision=-1;
+    // Main-thread-only, immutable context from the current prediction revision.
+    // Every editor/caret change invalidates it through refreshSuggestions().
+    private EditorSnapshot lastEditorSnapshot;
+    private int lastEditorSnapshotRevision=-1;
     private long uiSnapshotTotalNs,uiSnapshotMaxNs;
     private static final int REFRESH_DELAY_MS=55;
     // The selected local model is acquired separately from the APK and remains CPU-local.
@@ -139,6 +143,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     private String lastClipboardText;
     private long lastClipboardTime=-1,skippedClipboardTime=-1;
     private int clipboardRevision;
+    private String clipboardActionClip; // ephemeral menu identity, independent of list refresh
     private TextView gifStatus;
     private LinearLayout gifResults;
     private ScrollView gifScroll;
@@ -647,6 +652,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(!neuralWorker.isShutdown())neuralWorker.execute(localEngine::clear);
         symbolRun.clear();
         finishTypedDraft();inputReceipt.reset();clearSavedDraft();extractionToken++;monitorHadText=false;
+        lastEditorSnapshot=null;lastEditorSnapshotRevision=-1;
         super.onFinishInput();
     }
     @Override public void onFinishInputView(boolean finishingInput) {
@@ -655,6 +661,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         cancelSpaceGesture();
         closeGifField();
         clipboardRevision++;
+        clipboardActionClip=null;
         super.onFinishInputView(finishingInput);
     }
 
@@ -673,8 +680,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(!localEditorMutation&&learnsMessageText() && (oldEnd>0||pendingLocalWord) && newStart==0 && newEnd==0) {
             InputConnection ic=getCurrentInputConnection();
             if(ic!=null) {
-                CharSequence left=ic.getTextBeforeCursor(1,0),right=ic.getTextAfterCursor(1,0);
-                if(left!=null && left.length()==0 && right!=null && right.length()==0)
+                EditorSnapshot snapshot=readEditorForEdit(ic,false,1,1);
+                if(snapshot.hasSurroundingText&&!snapshot.selection&&snapshot.before.isEmpty()&&snapshot.after.isEmpty())
                     editorCleared();
             }
         }
@@ -747,17 +754,17 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         monitorHadText=false;recentEvent=null;
     }
     private static String anchor(String value){return value.substring(Math.max(0,value.length()-350));}
-    private void reopenSavedDraft(InputConnection ic) {
+    private void reopenSavedDraft(EditorSnapshot snapshot) {
         if(savedDraftEvent==null)return;
-        // Only when returning to an already counted draft, verify the caret
-        // before retracting its old spelling. Normal key taps do no editor read.
-        CharSequence left=ic.getTextBeforeCursor(350,0);
-        if(left!=null&&savedDraftTail.equals(anchor(left.toString()))&&TypedWordDraft.same(savedDraftContext,TextContext.fromBeforeCursor(left))) {
+        // Reuse the same coherent editor observation as this key action.
+        // Never issue a second blocking read just to reopen a paused word.
+        String left=snapshot==null||!snapshot.hasSurroundingText||snapshot.selection?null:snapshot.before;
+        if(left!=null&&savedDraftTail.equals(anchor(left))&&TypedWordDraft.same(savedDraftContext,TextContext.fromBeforeCursor(left))) {
             predictions.undo(savedDraftEvent);
             catchupUndo(savedDraftEvent);
             database.persist(savedDraftEvent,savedDraftContext.prefix,-1);
             undoToken(savedDraftTokenEvent);
-            draft.resume(left.toString(),savedDraftContext);rememberPendingLocal(left.toString());
+            draft.resume(left,savedDraftContext);rememberPendingLocal(left);
         }
         clearSavedDraft();
     }
@@ -855,14 +862,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         }
         return changed;
     }
-    private void localBefore(InputConnection ic,String before){
+    private void localBefore(EditorSnapshot snapshot){
         if(!learnsMessageText())return;
-        CharSequence after=ic.getTextAfterCursor(24,0);
-        CharSequence selected=ic.getSelectedText(0);
-        if(after!=null){
-            EditorSnapshot snap=new EditorSnapshot(before,after.toString(),selected!=null&&selected.length()>0);
-            observeEditor(snap);
-        }else inputReceipt.reset();
+        if(snapshot.hasSurroundingText)observeEditor(snapshot);
+        else inputReceipt.reset();
     }
     private boolean isolatedQualityField() {
         return gifField==null && info!=null && info.fieldId==R.id.quality_test_editor &&
@@ -973,35 +976,63 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(gifPane!=null){gifPane.removeAllViews();gifPane.setVisibility(View.GONE);}
     }
 
-    private static final class EditorSnapshot {
+    static final class EditorSnapshot {
         final String before,after;
-        final boolean selection;
-        boolean hasSurroundingText=true;
-        EditorSnapshot(String before,String after,boolean selection) {
-            this.before=before;this.after=after;this.selection=selection;
+        final boolean selection,beforeAvailable,afterAvailable,hasSurroundingText;
+        final int readCalls;
+        EditorSnapshot(CharSequence before,CharSequence after,boolean selection,int readCalls) {
+            this.before=before==null?"":before.toString();
+            this.after=after==null?"":after.toString();
+            this.selection=selection;this.readCalls=readCalls;
+            beforeAvailable=before!=null;afterAvailable=after!=null;
+            hasSurroundingText=beforeAvailable&&afterAvailable;
         }
     }
 
-    /** Single editor transaction instead of three to seven IPC calls. */
-    private EditorSnapshot captureEditor(InputConnection ic) {
+    /** A single coherent Android 12+ editor transaction; older or unsupported
+     * editors use the three legacy reads once, never once per consumer. */
+    static EditorSnapshot captureEditor(InputConnection ic,int beforeLength,int afterLength) {
+        int calls=0;
         if(Build.VERSION.SDK_INT>=31) {
-            SurroundingText s=ic.getSurroundingText(4096,24,0);
+            calls++;
+            SurroundingText s=ic.getSurroundingText(beforeLength,afterLength,0);
             if(s!=null && s.getText()!=null) {
                 String content=s.getText().toString();
-                int start=Math.max(0,Math.min(content.length(),s.getSelectionStart()));
-                int end=Math.max(0,Math.min(content.length(),s.getSelectionEnd()));
-                return new EditorSnapshot(content.substring(0,Math.min(start,end)),
-                    content.substring(Math.max(start,end)),start!=end);
+                int start=s.getSelectionStart(),end=s.getSelectionEnd();
+                if(start>=0&&end>=0&&start<=content.length()&&end<=content.length())
+                    return new EditorSnapshot(content.substring(0,Math.min(start,end)),
+                        content.substring(Math.max(start,end)),start!=end,calls);
             }
         }
-        // Compatibility with old or custom InputConnections.
-        CharSequence b=ic.getTextBeforeCursor(4096,0);
-        CharSequence a=ic.getTextAfterCursor(24,0);
+        CharSequence b=ic.getTextBeforeCursor(beforeLength,0);
+        CharSequence a=ic.getTextAfterCursor(afterLength,0);
         CharSequence selected=ic.getSelectedText(0);
-        EditorSnapshot snapshot=new EditorSnapshot(b==null?"":b.toString(),a==null?"":a.toString(),
-            selected!=null && selected.length()>0);
-        snapshot.hasSurroundingText=b!=null && a!=null;
-        return snapshot;
+        return new EditorSnapshot(b,a,selected!=null&&selected.length()>0,calls+3);
+    }
+    private EditorSnapshot captureEditor(InputConnection ic){
+        return captureEditor(ic,4096,24);
+    }
+    /** Literal input can reuse an already reconciled, current-revision
+     * snapshot. Destructive prefix replacements and explicit Send always
+     * obtain a fresh observation. The cache is never persisted. */
+    private EditorSnapshot readEditorForEdit(InputConnection ic,boolean cached,int beforeLength,int afterLength){
+        if(cached&&beforeLength==4096&&afterLength==24&&!composingExternal&&
+                lastEditorSnapshotRevision==predictionRevision&&lastEditorSnapshot!=null&&
+                lastEditorSnapshot.hasSurroundingText&&!lastEditorSnapshot.selection){
+            PredictionTimings.recordEditCacheHit();
+            return lastEditorSnapshot;
+        }
+        long started=android.os.SystemClock.elapsedRealtimeNanos();
+        EditorSnapshot result=null;
+        try{
+            result=captureEditor(ic,beforeLength,afterLength);
+            return result;
+        }catch(RuntimeException unavailable){
+            return new EditorSnapshot(null,null,false,0);
+        }finally{
+            PredictionTimings.recordEditRead(android.os.SystemClock.elapsedRealtimeNanos()-started,
+                result==null?0:result.readCalls);
+        }
     }
 
     /** Debounced scheduling only: never rank words or query editor on keypress. */
@@ -1053,6 +1084,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         }
     }
     private void refreshSuggestions() {
+        lastEditorSnapshot=null;lastEditorSnapshotRevision=-1;
         final int revision=++predictionRevision;
         final long requestedAt=android.os.SystemClock.elapsedRealtimeNanos();
         if(scheduledSnapshot!=null)handler.removeCallbacks(scheduledSnapshot);
@@ -1184,6 +1216,9 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 uiSnapshotCount++;uiSnapshotTotalNs+=took;
                 uiSnapshotMaxNs=Math.max(uiSnapshotMaxNs,took);
                 if(observeEditor(snapshot)){refreshSuggestions();return;}
+                if(snapshot.hasSurroundingText){
+                    lastEditorSnapshot=snapshot;lastEditorSnapshotRevision=revision;
+                }
                 updateAutoShiftFromText(actualBefore);
                 restoreSecondRowClicks();
                 updateSuggestionButtons(SuggestionSlots.compose(statistical,Collections.emptyList()),
@@ -1342,12 +1377,15 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         if(chosen==null || chosen.isEmpty() || privateMode || typingSensitive() ||
             lastCandidateRevision!=predictionRevision)return;
         InputConnection ic=typingConnection();if(ic==null)return;
-        CharSequence beforeChars=ic.getTextBeforeCursor(4096,0);
-        if(beforeChars==null)return;
-        String actualBefore=beforeChars.toString();
-        if(learnsMessageText())localBefore(ic,actualBefore);
-        CharSequence selected=ic.getSelectedText(0);
-        if(selected!=null && selected.length()>0)return;
+        EditorSnapshot snapshot=readEditorForEdit(ic,false,4096,24);
+        if(!snapshot.hasSurroundingText||snapshot.selection)return;
+        String actualBefore=snapshot.before;
+        if(learnsMessageText())localBefore(snapshot);
+        // Never apply a cached completion to an editor that changed before
+        // the tap. This also protects against delayed remote observations.
+        if(!lastSuggestionBefore.equals(selectionSpacing.predictionText(actualBefore))){
+            refreshSuggestions();return;
+        }
         if(isolatedQualityField())
             PredictionTrace.tap(PredictionTrace.ticket(true),lastCandidateRevision,position,chosen);
         if(TokenHistory.isSymbol(chosen)) {
@@ -1383,7 +1421,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 database.recordSpacing("selected_after_symbol",previousSymbol,plan.addedSpace);
             if(hasPreviousSuggestion)
                 database.recordSpacing("between_suggestions","word",plan.addedSpace);
-            reopenSavedDraft(ic);
+            reopenSavedDraft(snapshot);
         }
         symbolRun.clear();
         ic.beginBatchEdit();
@@ -1423,6 +1461,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         keys.removeAllViews();letterViews.clear();letterNames.clear();
         shiftKeyView=null;
         panel.removeAllViews();panel.setVisibility(View.GONE);
+        if(!"clipboard".equals(mode))clipboardActionClip=null;
         boolean textLayout=mode.equals("letters") || mode.equals("symbols");
         gifPane.setVisibility(gifField!=null && textLayout?View.VISIBLE:View.GONE);
         keys.setVisibility(View.VISIBLE);
@@ -1695,24 +1734,20 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         // without querying the editor. Check the caret only after a suggestion.
         String insertion=letter;
         String before="";
-        if(selectionSpacing.hasPendingManualBoundary() &&
-            Character.isLetterOrDigit(letter.codePointAt(0))) {
-            CharSequence beforeText=ic.getTextBeforeCursor(500,0);
-            if(beforeText!=null) {
-                before=beforeText.toString();
-                CharSequence selected=ic.getSelectedText(0);
-                boolean replacingSelection=selected!=null && selected.length()>0;
-                insertion=selectionSpacing.manualCharacter(before,letter,replacingSelection);
-            }
+        boolean learn=learnsMessageText();
+        boolean boundary=selectionSpacing.hasPendingManualBoundary()&&
+            Character.isLetterOrDigit(letter.codePointAt(0));
+        boolean reconcile=learn&&(!draft.hasInput()||savedDraftEvent!=null||
+            android.os.SystemClock.uptimeMillis()-lastLocalCommitMs>180);
+        EditorSnapshot snapshot=(boundary||reconcile)?readEditorForEdit(ic,true,4096,24):null;
+        if(snapshot!=null&&snapshot.beforeAvailable){
+            before=snapshot.before;
+            if(boundary)insertion=selectionSpacing.manualCharacter(before,letter,snapshot.selection);
         }
         boolean addedSpace=!letter.equals(insertion);
-        boolean learn=learnsMessageText();
-        if(learn){
-            if(!draft.hasInput()||android.os.SystemClock.uptimeMillis()-lastLocalCommitMs>180){
-                CharSequence actual=ic.getTextBeforeCursor(4096,0);
-                if(actual!=null){before=actual.toString();localBefore(ic,before);}
-            }
-            reopenSavedDraft(ic);
+        if(learn&&snapshot!=null){
+            localBefore(snapshot);
+            reopenSavedDraft(snapshot);
         }
         boolean inserted;
         localEditorMutation=true;
@@ -1785,15 +1820,15 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             enterLetter(symbol);return;
         }
         InputConnection ic=typingConnection();if(ic==null)return;
-        CharSequence before=ic.getTextBeforeCursor(4096,0);
-        String left=before==null?"":before.toString();
+        EditorSnapshot snapshot=readEditorForEdit(ic,!"\n".equals(symbol),4096,24);
+        CharSequence before=snapshot.beforeAvailable?snapshot.before:null;
+        String left=snapshot.before;
         final boolean learn=learnsMessageText();
-        if(learn&&before!=null)localBefore(ic,left);
+        if(learn&&snapshot.beforeAvailable)localBefore(snapshot);
         final boolean alreadyConfirmed=selectionSpacing.matches(left);
         TextContext authored=null;
         if(learn){
-            CharSequence selected=ic.getSelectedText(0);
-            boolean atEnd=isAtWordEnd(ic),hasSelection=selected!=null&&selected.length()>0;
+            boolean atEnd=isAtWordEnd(snapshot.afterAvailable?snapshot.after:null),hasSelection=snapshot.selection;
             authored=draft.finishAt(before,atEnd,hasSelection);
             if(pendingLocalWord&&atEnd&&!hasSelection&&(before==null||anchor(left).equals(pendingLocalTail))){
                 TextContext receipt=TextContext.fromBeforeCursor(pendingLocalTail);
@@ -1863,8 +1898,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         }
         refreshSuggestions();
     }
-    private boolean isAtWordEnd(InputConnection ic) {
-        CharSequence after=ic.getTextAfterCursor(2,0);
+    private boolean isAtWordEnd(CharSequence after) {
         if(after==null||after.length()==0)return true;
         int cp=Character.codePointAt(after,0),type=Character.getType(cp);
         return !Character.isLetterOrDigit(cp)&&type!=Character.NON_SPACING_MARK&&
@@ -1873,14 +1907,14 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     private void backspace() {
         selectionSpacing.clear();spacingPendingSymbol="";
         InputConnection ic=typingConnection();if(ic==null)return;
-        CharSequence selection=ic.getSelectedText(0);
+        EditorSnapshot snapshot=readEditorForEdit(ic,false,4096,24);
         if(learnsMessageText()) {
-            if(selection==null || selection.length()==0)reopenSavedDraft(ic);
+            if(!snapshot.selection)reopenSavedDraft(snapshot);
             else clearSavedDraft();
-            draft.backspace(selection!=null && selection.length()>0);
+            draft.backspace(snapshot.selection);
         }
-        CharSequence before=ic.getTextBeforeCursor(Math.max(120,recentSurface.length()+2),0);
-        if(selection!=null && selection.length()>0) {
+        CharSequence before=snapshot.beforeAvailable?snapshot.before:null;
+        if(snapshot.selection) {
             symbolRun.clear();
             if(ic.commitText("",1)){inputReceipt.reset();clearPendingLocal();}
             recentEvent=null;
@@ -2028,6 +2062,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         final int revision=++clipboardRevision;
         database.readClipboard(entries -> handler.post(() -> {
             if(active!=this || revision!=clipboardRevision || !"clipboard".equals(mode))return;
+            if(clipboardActionClip!=null&&!entries.contains(clipboardActionClip))clipboardActionClip=null;
             panel.removeAllViews();
             ScrollView history=new ScrollView(this);
             panel.addView(history,new LinearLayout.LayoutParams(-1,dp(220)));
@@ -2046,10 +2081,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 row.setOnClickListener(v -> {
                     InputConnection target=typingConnection();
                     if(target==null)return;
-                    CharSequence before=target.getTextBeforeCursor(4096,0);
-                    String left=before==null?"":before.toString();
-                    boolean learn=learnsMessageText()&&before!=null;
-                    if(learn)localBefore(target,left);
+                    EditorSnapshot snapshot=readEditorForEdit(target,false,4096,24);
+                    String left=snapshot.before;
+                    boolean learn=learnsMessageText()&&snapshot.beforeAvailable;
+                    if(learn)localBefore(snapshot);
                     boolean inserted;
                     localEditorMutation=true;
                     try{inserted=target.commitText(clip,1);}finally{localEditorMutation=false;}
@@ -2065,7 +2100,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 // PopupMenu can compete with the host editor for focus.
                 LinearLayout actions=new LinearLayout(this);
                 actions.setOrientation(LinearLayout.HORIZONTAL);
-                actions.setVisibility(View.GONE);
+                actions.setVisibility(clip.equals(clipboardActionClip)?View.VISIBLE:View.GONE);
                 list.addView(actions,new LinearLayout.LayoutParams(-1,dp(44)));
                 String[] labels={"Löschen","Nach oben","Nach unten"};
                 for(int n=0;n<labels.length;n++){
@@ -2075,6 +2110,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                     control.setAlpha(control.isEnabled()?1f:0.4f);
                     actions.addView(control,new LinearLayout.LayoutParams(0,-1,1f));
                     control.setOnClickListener(v->{
+                        if(!clip.equals(clipboardActionClip))return;
+                        clipboardActionClip=null;
                         actions.setVisibility(View.GONE);
                         Runnable refresh=()->handler.post(()->{if(active==this&&"clipboard".equals(mode))showClipboardPanel();});
                         if(action==0)database.deleteClip(clip,refresh);
@@ -2082,7 +2119,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                     });
                 }
                 row.setOnLongClickListener(v->{
-                    boolean opening=actions.getVisibility()!=View.VISIBLE;
+                    boolean opening=!clip.equals(clipboardActionClip);
+                    clipboardActionClip=opening?clip:null;
                     for(int n=0;n<list.getChildCount();n++){
                         View other=list.getChildAt(n);
                         if(other instanceof LinearLayout)other.setVisibility(View.GONE);

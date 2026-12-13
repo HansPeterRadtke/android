@@ -40,6 +40,17 @@ public class PredictionTimingsTest {
             assertTrue(report.contains("Median 16 ms"));
         }finally{PredictionTimings.clear();}
     }
+    @Test public void editorReadCountersAreBoundedAndSeparateFromNeuralMeasurements(){
+        PredictionTimings.clear();
+        try{
+            for(int i=1;i<=100;i++)PredictionTimings.recordEditRead(i*1_000_000L,i%2==0?1:4);
+            PredictionTimings.recordEditCacheHit();
+            assertTrue(PredictionTimings.editorReport().contains("100 attempts, 250 completed editor queries, 1 cached snapshots"));
+            assertTrue(PredictionTimings.debugReport().contains("last 80 read timings: median 61 ms, max 100 ms"));
+            assertTrue(PredictionTimings.summary().contains("Noch keine"));
+        }finally{PredictionTimings.clear();}
+        assertTrue(PredictionTimings.editorReport().contains("0 attempts, 0 completed editor queries, 0 cached snapshots"));
+    }
     @Test public void emptyReportDoesNotInventMeasurements(){
         PredictionTimings.clear();
         String report=PredictionTimings.debugReport();

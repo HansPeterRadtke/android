@@ -8,7 +8,26 @@ import java.util.Locale;
 final class PredictionTimings {
     private static final int CAPACITY=20;
     private static final ArrayDeque<Sample> samples=new ArrayDeque<>(CAPACITY);
+    private static final int EDIT_CAPACITY=80;
+    private static final ArrayDeque<Long> editReads=new ArrayDeque<>(EDIT_CAPACITY);
+    private static long editReadCalls,editCacheHits,editReadAttempts;
     private PredictionTimings(){}
+    static synchronized void recordEditRead(long elapsed,int calls){
+        if(editReads.size()>=EDIT_CAPACITY)editReads.removeFirst();
+        editReads.addLast(Math.max(0,elapsed));
+        editReadAttempts++;editReadCalls+=Math.max(0,calls);
+    }
+    static synchronized void recordEditCacheHit(){editCacheHits++;}
+    static synchronized String editorReport(){
+        long[] times=new long[editReads.size()];
+        int i=0;for(long duration:editReads)times[i++]=duration;
+        Arrays.sort(times);
+        long median=times.length==0?0:times[times.length/2];
+        long maximum=times.length==0?0:times[times.length-1];
+        return String.format(Locale.ROOT,
+            "Input editor reads: %d attempts, %d completed editor queries, %d cached snapshots; last %d read timings: median %d ms, max %d ms.",
+            editReadAttempts,editReadCalls,editCacheHits,times.length,ms(median),ms(maximum));
+    }
     static final class Sample {
         final long totalNs;
         final long[] stages;
@@ -35,7 +54,9 @@ final class PredictionTimings {
         if(samples.size()>=CAPACITY)samples.removeFirst();
         samples.addLast(sample);
     }
-    static synchronized void clear(){samples.clear();}
+    static synchronized void clear(){
+        samples.clear();editReads.clear();editReadCalls=0;editCacheHits=0;editReadAttempts=0;
+    }
     static synchronized String summary(){
         if(samples.isEmpty())return "LLM-Laufzeit: Noch keine angezeigte Vorhersage gemessen.";
         Sample last=samples.getLast();
@@ -55,6 +76,7 @@ final class PredictionTimings {
     /** Atomic, text-free snapshot of all retained timing samples. */
     static synchronized String debugReport(){
         StringBuilder out=new StringBuilder(summary());
+        out.append("\n").append(editorReport());
         out.append("\n\nTiming samples, oldest first (milliseconds; final six columns are counts):\n");
         out.append("sample,total,planning,editor,statistics,candidates,queue,model_start_jni_other,context,token_inference,selection,display,batches,tokens,reused_paths,pruned_paths,prompt_tokens,reused_context_tokens\n");
         int number=0;

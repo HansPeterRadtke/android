@@ -160,8 +160,34 @@ final class ConfirmedInputCheck {
         }while(SystemClock.elapsedRealtime()<end);
         throw new AssertionError("Clipboard order mismatch: "+actual+" expected "+expected);
     }
+    private static void verifyEditorReads(Instrumentation i){
+        ui(i,()->{
+            class Probe extends android.view.inputmethod.BaseInputConnection {
+                int surrounding,legacy; boolean fallback;
+                Probe(){super(new View(i.getTargetContext()),true);}
+                @Override public android.view.inputmethod.SurroundingText getSurroundingText(int b,int a,int flags){
+                    surrounding++;
+                    return fallback?null:new android.view.inputmethod.SurroundingText("before chosen after",7,13,0);
+                }
+                @Override public CharSequence getTextBeforeCursor(int n,int f){legacy++;return "before ";}
+                @Override public CharSequence getTextAfterCursor(int n,int f){legacy++;return " after";}
+                @Override public CharSequence getSelectedText(int f){legacy++;return "chosen";}
+            }
+            Probe probe=new Probe();
+            var snapshot=AdaptiveKeyboardService.captureEditor(probe,4096,24);
+            if(!snapshot.hasSurroundingText||!snapshot.selection||!snapshot.before.equals("before ")||
+                    !snapshot.after.equals(" after")||snapshot.readCalls!=1||probe.surrounding!=1||probe.legacy!=0)
+                throw new AssertionError("Native surrounding text must require exactly one read");
+            probe.fallback=true;
+            snapshot=AdaptiveKeyboardService.captureEditor(probe,4096,24);
+            if(!snapshot.hasSurroundingText||!snapshot.selection||!snapshot.before.equals("before ")||
+                    !snapshot.after.equals(" after")||snapshot.readCalls!=4||probe.surrounding!=2||probe.legacy!=3)
+                throw new AssertionError("Legacy surrounding fallback must run only once");
+        });
+    }
     static void run(Instrumentation i,StringBuilder report)throws Exception{
         Context c=i.getTargetContext();String id=c.getPackageName()+"/.AdaptiveKeyboardService";
+        if(android.os.Build.VERSION.SDK_INT>=31)verifyEditorReads(i);
         if(!android.os.Build.FINGERPRINT.contains("generic")&&!android.os.Build.FINGERPRINT.contains("sdk_gphone"))throw new AssertionError("Emulator only");
         // Select the test IME only after instrumentation has started in the
         // target process. Starting it first can leave the service in a
@@ -255,7 +281,29 @@ final class ConfirmedInputCheck {
             List<String> up=new ArrayList<>(old);java.util.Collections.swap(up,from,from-1);waitClips(db,up);
             clipRow(i,values[1],true);menu(i,"Nach unten");SystemClock.sleep(250);
             waitClips(db,old);
-            clipRow(i,values[2],true);menu(i,"Löschen");SystemClock.sleep(250);
+            clipRow(i,values[2],true);
+            // An asynchronous list refresh must not close the selected clip's
+            // open action menu. Wait for the replacement view, not a sleep.
+            AtomicReference<View> originalPanelChild=new AtomicReference<>();
+            ui(i,()->{
+                ViewGroup panel=(ViewGroup)field(service(),"panel");
+                originalPanelChild.set(panel.getChildAt(0));
+                try{
+                    Method m=AdaptiveKeyboardService.class.getDeclaredMethod("showClipboardPanel");
+                    m.setAccessible(true);m.invoke(service());
+                }catch(Exception ex){throw new AssertionError(ex);}
+            });
+            long refreshEnd=SystemClock.elapsedRealtime()+5000;
+            boolean refreshed=false;
+            while(SystemClock.elapsedRealtime()<refreshEnd){
+                AtomicReference<Boolean> changed=new AtomicReference<>(false);
+                ui(i,()->{ViewGroup panel=(ViewGroup)field(service(),"panel");
+                    changed.set(panel.getChildAt(0)!=originalPanelChild.get());});
+                if(changed.get()){refreshed=true;break;}
+                SystemClock.sleep(40);
+            }
+            if(!refreshed)throw new AssertionError("Clipboard refresh did not replace list");
+            menu(i,"Löschen");SystemClock.sleep(250);
             List<String> remaining=new ArrayList<>(old);remaining.remove(values[2]);waitClips(db,remaining);
             android.util.Log.i("ConfirmedUsesQA","PASS clipboard exact counts and delete/reorder");
             // Re-rendering must not resurrect the still-current clipboard.
