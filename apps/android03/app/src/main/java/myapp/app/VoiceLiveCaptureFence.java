@@ -15,6 +15,37 @@ final class VoiceLiveCaptureFence<T> {
   private boolean interrupted;
   private boolean ended;
   private boolean hasFrames;
+  private boolean inputRouteBound;
+  private boolean inputRouteLost;
+  private int inputDeviceId;
+  private int inputDeviceType;
+
+  // One capture may never adopt a replacement microphone. Android route
+  // observations are sampled identity evidence, not proof of acoustic origin.
+  boolean bindInputRoute(int deviceId, int deviceType, boolean source) {
+    if (inputRouteBound || inputRouteLost || interrupted || ended
+        || !source || deviceId <= 0 || deviceType <= 0) {
+      inputRouteLost = true;
+      return false;
+    }
+    inputDeviceId = deviceId;
+    inputDeviceType = deviceType;
+    inputRouteBound = true;
+    return true;
+  }
+
+  boolean observeInputRoute(int deviceId, int deviceType, boolean source) {
+    if (!inputRouteBound || inputRouteLost || !source
+        || deviceId != inputDeviceId || deviceType != inputDeviceType) {
+      inputRouteLost = true;
+      return false;
+    }
+    return true;
+  }
+
+  private boolean inputRouteCurrent() {
+    return inputRouteBound && !inputRouteLost;
+  }
 
   private VoiceLiveCaptureFence(long generation, T socket) {
     this.generation = generation;
@@ -34,7 +65,7 @@ final class VoiceLiveCaptureFence<T> {
       int frameBytes, long maxQueuedBytes, LongSupplier queuedBytes, BooleanSupplier enqueue) {
     if (interrupted || ended) return false;
     if (!ownsTransport(currentGeneration,currentSocket) || !authenticated
-        || frameBytes <= 0 || maxQueuedBytes <= 0) return interrupt();
+        || !inputRouteCurrent() || frameBytes <= 0 || maxQueuedBytes <= 0) return interrupt();
     try {
       long queued = queuedBytes.getAsLong();
       // Include this frame in the cap, without an overflowing addition.
@@ -51,7 +82,8 @@ final class VoiceLiveCaptureFence<T> {
   boolean finish(long currentGeneration, T currentSocket, boolean authenticated,
       BooleanSupplier enqueueBoundary) {
     if (interrupted || ended) return false;
-    if (!ownsTransport(currentGeneration,currentSocket) || !authenticated) return interrupt();
+    if (!ownsTransport(currentGeneration,currentSocket) || !authenticated
+        || !inputRouteCurrent()) return interrupt();
     try {
       // A capture which never queued PCM must not finalize some earlier turn.
       if (hasFrames && !enqueueBoundary.getAsBoolean()) return interrupt();

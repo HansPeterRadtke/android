@@ -1494,13 +1494,19 @@ public class MainActivity extends Activity {
         throw new IllegalStateException("Android did not enter recording state");
       }
       AudioDeviceInfo routedDevice = route.waitForRoutedInput(recorder, requestedDevice, selectedInput);
+      if (!manual && !liveCapture.bindInputRoute(
+          routedDevice == null ? -1 : routedDevice.getId(),
+          routedDevice == null ? 0 : routedDevice.getType(),
+          routedDevice != null && routedDevice.isSource())) {
+        throw new IllegalStateException("Live microphone route is unverified");
+      }
       currentMicrophoneLabel = AudioInputCatalog.describe(routedDevice);
       appendDiagnostic("Microphone active: " + currentMicrophoneLabel + " at " + captureRate + " Hz");
       int samplesPerChunk = Math.max(1, captureRate * appConfig.frameMs / 1000);
       short[] capture = new short[samplesPerChunk];
       boolean firstMediaAccepted = false;
       while (running.get()) {
-        int got = readFully(recorder, capture, samplesPerChunk);
+        int got = readFully(recorder, capture, samplesPerChunk, manual ? null : liveCapture);
         if (!running.get()) break;
         if (got <= 0) continue;
         byte[] pcm = resampleToConfiguredPcm(capture, got, captureRate);
@@ -1511,6 +1517,10 @@ public class MainActivity extends Activity {
           updateServiceHealth();
         }
         if (!manual) {
+          // Recheck at queue admission after reading and resampling. A known
+          // input-route change must not join two microphone sources in one
+          // live utterance, even when the network socket is still healthy.
+          requireLiveInputRoute(recorder, liveCapture);
           if (!sendAudioFrame(liveCapture,pcm,pcm.length)) {
             droppedLiveFrames += 1L;
             interruptLiveCapture(liveCapture,"frame_not_queued");
@@ -1539,8 +1549,13 @@ public class MainActivity extends Activity {
         }
         nextSeq += 1;
       }
-      if (!manual && !liveCapture.interrupted() && !finishLiveCapture(liveCapture))
-        interruptLiveCapture(liveCapture,"final_boundary_not_queued");
+      if (!manual && !liveCapture.interrupted()) {
+        // A deliberate Stop does not certify continuity after a route loss.
+        // The recorder is still owned and active until the finally block.
+        if (liveCapture.hasFrames()) requireLiveInputRoute(recorder, liveCapture);
+        if (!finishLiveCapture(liveCapture))
+          interruptLiveCapture(liveCapture,"final_boundary_not_queued");
+      }
     } catch (Exception failure) {
       // Setup failure before any accepted media has no interrupted audio
       // to recover. Do not disconnect unrelated playback just for that.
@@ -3062,11 +3077,23 @@ public class MainActivity extends Activity {
     return 20.0 * Math.log10(Math.max(1.0, rms) / 32768.0);
   }
 
-  private int readFully(AudioRecord recorder, short[] target, int wanted) {
+  private static void requireLiveInputRoute(AudioRecord recorder,
+      VoiceLiveCaptureFence<WebSocket> capture) {
+    AudioDeviceInfo actual = recorder.getRoutedDevice();
+    if (!capture.observeInputRoute(actual == null ? -1 : actual.getId(),
+        actual == null ? 0 : actual.getType(), actual != null && actual.isSource())) {
+      throw new IllegalStateException("Live microphone route changed or became unverified");
+    }
+  }
+
+  private int readFully(AudioRecord recorder, short[] target, int wanted,
+      VoiceLiveCaptureFence<WebSocket> liveCapture) {
     int filled = 0;
     VoiceCaptureReadHealth readHealth = new VoiceCaptureReadHealth();
     while (running.get() && filled < wanted) {
+      if (liveCapture != null) requireLiveInputRoute(recorder, liveCapture);
       int read = recorder.read(target, filled, wanted - filled, AudioRecord.READ_BLOCKING);
+      if (liveCapture != null && running.get()) requireLiveInputRoute(recorder, liveCapture);
       // Android may return ERROR_DEAD_OBJECT after a headset disconnect.
       // Never send this negative count as silence or retry it in a tight loop.
       read = readHealth.check(read, running.get());

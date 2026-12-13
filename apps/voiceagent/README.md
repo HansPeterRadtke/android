@@ -219,3 +219,27 @@ original immutable full-stream receipt, forward seek does not certify
 the skipped prefix, and static replay drains before completion. Synthetic
 PCM and virtual audio are not owner speech, a real acoustic listening
 test, a physical handset, or end-to-end live assistant acceptance.
+
+## Current source candidate: detected microphone-route continuity (December 13)
+
+Voice Agent 0.6.14 and Android03 1.6.15 bind each live capture to
+the initial verified Android input-device ID and type, in addition to
+its authenticated socket generation. The actual input is sampled before
+and after each blocking read, before queue admission, and before
+finalizing an accepted prefix. A missing, non-source, changed or
+unverified route is sticky for this capture. Even if the original route
+returns, no later frame or normal end is permitted. An explicit fresh
+capture may bind a new source. Setup failure before media does not
+disconnect unrelated playback. After accepted frames, the existing
+continuity warning and review-only recovery remain in force. Manual
+local recording ownership is unchanged.
+
+This is sampled route identity evidence, not proof of acoustic speaker
+identity, echo cancellation, continuous route monitoring between
+samples, lossless audio, or an observed physical headset transition.
+Additional route-query latency on actual devices has not been measured.
+CALTASK_669f511570c047e76c9a: 159 Android03 and 178 Voice Agent unit
+tests passed, including 14 capture-fence tests in each app (six new
+route cases). Both isolated offline debug builds completed; package
+names, versions, ZIP integrity and signing certificates were verified.
+No phone installation, physical headset test or live service change.
