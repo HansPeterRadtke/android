@@ -314,7 +314,8 @@ public final class LearningDatabase extends SQLiteOpenHelper {
         });
     }
 
-    public void saveClip(String value) {
+    public void saveClip(String value) {saveClip(value,null);}
+    public void saveClip(String value,Runnable finished) {
         if(value==null || value.isEmpty())return;
         disk.execute(() -> {
             SQLiteDatabase db=getWritableDatabase();
@@ -324,9 +325,10 @@ public final class LearningDatabase extends SQLiteOpenHelper {
                     "SELECT ?,max(?,coalesce(max(inserted),0)+1) FROM clipboard",
                     new Object[]{value,System.currentTimeMillis()});
                 db.execSQL("DELETE FROM clipboard WHERE value NOT IN "+
-                    "(SELECT value FROM clipboard ORDER BY inserted DESC LIMIT 20)");
+                    "(SELECT value FROM clipboard ORDER BY inserted DESC,value ASC LIMIT 20)");
                 db.setTransactionSuccessful();
             } finally {db.endTransaction();}
+            if(finished!=null)finished.run();
         });
     }
     /** The historical typed column counts ALL confirmed uses; selected is
@@ -405,10 +407,39 @@ public final class LearningDatabase extends SQLiteOpenHelper {
         disk.execute(() -> {
             List<String> values=new ArrayList<>();
             try(Cursor c=getReadableDatabase().rawQuery(
-                "SELECT value FROM clipboard ORDER BY inserted DESC LIMIT 20",null)) {
+                "SELECT value FROM clipboard ORDER BY inserted DESC,value ASC LIMIT 20",null)) {
                 while(c.moveToNext())values.add(c.getString(0));
             }
             loaded.accept(values);
+        });
+    }
+    /** Adjacent moves and deletion are serialized with copying and reads.
+     * Use the existing ordering column, preserving the database schema. */
+    public void deleteClip(String value,Runnable finished) {
+        disk.execute(()->{
+            getWritableDatabase().delete("clipboard","value=?",new String[]{value});
+            if(finished!=null)finished.run();
+        });
+    }
+    public void moveClip(String value,int direction,Runnable finished) {
+        if(direction!=-1&&direction!=1)throw new IllegalArgumentException("clipboard direction");
+        disk.execute(()->{
+            SQLiteDatabase db=getWritableDatabase();db.beginTransaction();
+            try{
+                List<String> values=new ArrayList<>();
+                long top=System.currentTimeMillis();
+                try(Cursor c=db.rawQuery("SELECT value,inserted FROM clipboard ORDER BY inserted DESC,value ASC",null)){
+                    while(c.moveToNext()){values.add(c.getString(0));top=Math.max(top,c.getLong(1));}
+                }
+                int from=values.indexOf(value),to=from+direction;
+                if(from>=0&&to>=0&&to<values.size()){
+                    java.util.Collections.swap(values,from,to);
+                    for(int i=0;i<values.size();i++)
+                        db.execSQL("UPDATE clipboard SET inserted=? WHERE value=?",new Object[]{top-i,values.get(i)});
+                }
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+            if(finished!=null)finished.run();
         });
     }
     public void clearClipboard() {

@@ -392,22 +392,12 @@ public final class PredictionModel {
         if(a.isEmpty())return Collections.emptyList();
         Set<String> successors=nextByPrevious.get(a);
         if(successors==null||successors.isEmpty())return Collections.emptyList();
-        int countTotal=0;
-        for(String word:successors)countTotal+=get(pairs,key(a,word));
-        if(countTotal<=0)return Collections.emptyList();
-        java.util.ArrayDeque<String> recent=recentByPrevious.get(a);
-        Map<String,Double> recentShares=PersonalNextWords.recentShares(recent);
-        int observations=recent==null?0:recent.size();
-        int contextTotal=0;
-        if(!b.isEmpty())for(String word:nextByTwoPrevious.getOrDefault(key(b,a),Collections.emptySet()))
-            contextTotal+=get(triples,key(b,a,word));
-        java.util.ArrayDeque<String> contextRecent=b.isEmpty()?null:recentByPrevious.get(recentContextKey(b,a));
-        Map<String,Double> contextShares=PersonalNextWords.recentShares(contextRecent);
-        int contextObservations=contextRecent==null?0:contextRecent.size();
+        // A longer observed context wins; within that context use actual
+        // lifetime counts. Stable lexical ties do not depend on recent taps.
         class Ranked {
             final String word;
-            final double score;
-            Ranked(String word,double score){this.word=word;this.score=score;}
+            final int pair,triple;
+            Ranked(String word,int pair,int triple){this.word=word;this.pair=pair;this.triple=triple;}
         }
         List<Ranked> results=new ArrayList<>(successors.size());
         for(String word:successors) {
@@ -415,26 +405,14 @@ public final class PredictionModel {
             int count=get(pairs,key(a,word));
             int match=get(triples,key(b,a,word));
             if(count<=0 || (wholePhrase && !b.isEmpty() && match==0) || onlyOtherContext(a,b,word,count,match))continue;
-            double score=PersonalNextWords.score(count,countTotal,
-                recentShares.getOrDefault(word,0.0),observations);
-            if(match>0&&contextTotal>0) {
-                // All comparisons between exact-context candidates use
-                // only that context. Unrelated recent uses of the same
-                // preceding word cannot reverse this distribution.
-                score=1.0+PersonalNextWords.score(match,contextTotal,
-                    contextShares.getOrDefault(word,0.0),contextObservations);
-            }
-            results.add(new Ranked(word,score));
+            results.add(new Ranked(word,count,match));
         }
         if(results.isEmpty())return Collections.emptyList();
-        final String contextKey=a;
         results.sort((x,y)->{
-            int order=Double.compare(y.score,x.score);
-            if(order!=0)return order;
-            int tx=get(triples,key(b,contextKey,x.word)),ty=get(triples,key(b,contextKey,y.word));
-            int lifetime=tx>0&&ty>0?Integer.compare(ty,tx):
-                Integer.compare(get(pairs,key(contextKey,y.word)),get(pairs,key(contextKey,x.word)));
-            return lifetime!=0?lifetime:x.word.compareTo(y.word);
+            int tier=Boolean.compare(y.triple>0,x.triple>0);
+            if(tier!=0)return tier;
+            int count=x.triple>0?Integer.compare(y.triple,x.triple):Integer.compare(y.pair,x.pair);
+            return count!=0?count:x.word.compareTo(y.word);
         });
         List<String> out=new ArrayList<>(Math.min(limit,results.size()));
         for(int i=0;i<results.size() && out.size()<limit;i++) {
@@ -488,7 +466,6 @@ public final class PredictionModel {
             }
         }
         java.util.List<PersonalCandidate> choices=new ArrayList<>();
-        long now=System.currentTimeMillis();
         for(Map.Entry<String,Word> item:words.entrySet()) {
             String token=item.getKey();
             Word record=item.getValue();
@@ -496,13 +473,8 @@ public final class PredictionModel {
             if(!PersonalNextWords.valid(token))continue;
             if(record.typed<=0 && record.selected<=0 && transitions<=0)continue;
             String surface=record.surface==null?token:record.surface;
-            double frequency=record.typed+2.0*record.selected;
-            // Personal observations, NOT dictionary rank or neural scores.
-            double score=10*Math.log1p(frequency)+7*Math.log1p(transitions);
-            if(record.lastUsedMs>0 && record.lastUsedMs<=now) {
-                long elapsed=now-record.lastUsedMs;
-                score+=8.0*Math.exp(-elapsed/(12.0*3600.0*1000.0));
-            }
+            // The inclusive total already contains accepted suggestions.
+            double score=Math.max(Math.max(record.typed,record.selected),transitions);
             choices.add(new PersonalCandidate(token,surface,score));
         }
         // A legacy pair is itself a confirmed observation even if the old
@@ -510,7 +482,7 @@ public final class PredictionModel {
         for(Map.Entry<String,Integer> entry:outgoing.entrySet()) {
             if(words.containsKey(entry.getKey()))continue;
             String token=entry.getKey();
-            choices.add(new PersonalCandidate(token,token,7*Math.log1p(entry.getValue())));
+            choices.add(new PersonalCandidate(token,token,entry.getValue()));
         }
         choices.sort((left,right) -> {
             int order=Double.compare(right.score,left.score);
@@ -560,6 +532,30 @@ public final class PredictionModel {
         // which legacy three-slot overload was called earlier.
         List<String> personal=personalNext(rawPrefix,prev,prev2,language,false,opening?6:limit);
         if(opening)return personalOpeningBackfill(personal,limit);
+        if(!norm(rawPrefix).isEmpty()&&personal.size()<limit) {
+            // Complete a typed prefix from observed usage before generic
+            // dictionaries, even if this particular context is new.
+            String prefix=norm(rawPrefix);
+            List<String> observed=new ArrayList<>();
+            Set<String> used=new HashSet<>();
+            for(String x:personal)used.add(norm(x));
+            for(String x:learnedKeys)if(x.startsWith(prefix)&&!used.contains(x)){
+                Word record=words.get(x);
+                if(record!=null&&Math.max(record.typed,record.selected)>0)observed.add(x);
+            }
+            observed.sort((x,y)->{
+                Word a=words.get(x),b=words.get(y);
+                int c=Integer.compare(Math.max(b.typed,b.selected),Math.max(a.typed,a.selected));
+                return c!=0?c:x.compareTo(y);
+            });
+            List<String> result=new ArrayList<>(personal);
+            for(String x:observed){
+                if(result.size()>=limit)break;
+                Word record=words.get(x);
+                result.add(caseMatched(record.surface==null?x:record.surface,rawPrefix));
+            }
+            return result;
+        }
         return personal;
     }
     /** Observed topic vocabulary, without invented

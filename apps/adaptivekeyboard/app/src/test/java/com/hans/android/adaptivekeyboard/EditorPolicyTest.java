@@ -26,7 +26,7 @@ public final class EditorPolicyTest {
     @Test public void searchEditorsOfferCompletionsWithoutSavingSearchTerms() {
         EditorPolicy.Kind search=EditorPolicy.classify(InputType.TYPE_CLASS_TEXT,EditorInfo.IME_ACTION_SEARCH);
         assertTrue(EditorPolicy.predictsWords(search));
-        assertFalse(EditorPolicy.learns(search));
+        assertTrue(EditorPolicy.learns(search));
     }
     @Test public void privateAndNumericFieldsNeverLearn(){
         assertEquals(EditorPolicy.Kind.PRIVATE,EditorPolicy.classify(InputType.TYPE_CLASS_TEXT|

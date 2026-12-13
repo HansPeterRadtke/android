@@ -23,7 +23,7 @@ public final class EditorPolicy {
             return Kind.SEARCH;
         return Kind.PROSE; // WEB_EDIT_TEXT alone is NOT a URL.
     }
-    public static boolean learns(Kind kind) {return kind==Kind.PROSE;}
+    public static boolean learns(Kind kind) {return kind==Kind.PROSE||kind==Kind.SEARCH;}
     public static boolean predictsWords(Kind kind) {return kind==Kind.PROSE||kind==Kind.SEARCH;}
     public static boolean allowsAutoShift(Kind kind) {return kind==Kind.PROSE;}
     public static String[] shortcuts(Kind kind) {

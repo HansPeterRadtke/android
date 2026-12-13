@@ -128,16 +128,11 @@ public final class TokenHistory {
         if(a.isEmpty())a=START;
         Map<String,Integer> next=counts.get(a);
         if(next==null||limit<=0)return Collections.emptyList();
-        Map<String,Double> recents=recentShares(recent.get(a));
-        int total=next.values().stream().mapToInt(Integer::intValue).sum();
-        int seen=recent.containsKey(a)?recent.get(a).size():0;
         List<String> ranked=new ArrayList<>();
         for(Map.Entry<String,Integer> e:next.entrySet())
             if(e.getKey().startsWith(prefix) && e.getValue()>0)ranked.add(e.getKey());
         ranked.sort((x,y)->{
-            double sx=PersonalNextWords.score(next.get(x),total,recents.getOrDefault(x,0.0),seen);
-            double sy=PersonalNextWords.score(next.get(y),total,recents.getOrDefault(y,0.0),seen);
-            int order=Double.compare(sy,sx);
+            int order=Integer.compare(next.get(y),next.get(x));
             return order!=0?order:x.compareTo(y);
         });
         return ranked.subList(0,Math.min(limit,ranked.size()));
@@ -148,17 +143,13 @@ public final class TokenHistory {
         if(!prefix.isEmpty()&&!isSymbol(prefix))return Collections.emptyList();
         if(a.isEmpty())a=START;
         Map<String,Integer> next=counts.getOrDefault(a,Collections.emptyMap());
-        Map<String,Double> recents=recentShares(recent.get(a));
-        int total=next.values().stream().mapToInt(Integer::intValue).sum();
-        int seen=recent.containsKey(a)?recent.get(a).size():0;
         List<String> result=new ArrayList<>();
         for(Map.Entry<String,Integer> e:next.entrySet())
             if(e.getValue()>0&&isSymbol(e.getKey())&&e.getKey().startsWith(prefix)&&!e.getKey().equals(prefix))
                 result.add(e.getKey());
         result.sort((x,y)->{
-            double sx=PersonalNextWords.score(next.get(x),total,recents.getOrDefault(x,0.0),seen);
-            double sy=PersonalNextWords.score(next.get(y),total,recents.getOrDefault(y,0.0),seen);
-            int c=Double.compare(sy,sx);return c!=0?c:x.compareTo(y);
+            int order=Integer.compare(next.get(y),next.get(x));
+            return order!=0?order:x.compareTo(y);
         });
         if(!prefix.isEmpty()&&result.size()<limit){
             Map<String,Integer> overall=new HashMap<>();

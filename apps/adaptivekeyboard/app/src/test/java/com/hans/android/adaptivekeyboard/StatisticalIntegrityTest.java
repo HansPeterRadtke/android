@@ -21,7 +21,7 @@ public final class StatisticalIntegrityTest {
         for(int i=0;i<12;i++)p.learnSelection("","town","to","go");
         assertEquals("town",p.predictPersonal("","to","go","en",6).get(0));
     }
-    @Test public void oldDatabaseUsesExactLifetimeUntilContextRecencyIsObserved(){
+    @Test public void oldDatabaseKeepsExactLifetimeDespiteContextRecency(){
         PredictionModel p=new PredictionModel();
         p.restoreWord("work",10,0);p.restoreWord("town",89,0);
         p.restorePair("to","work",10);p.restorePair("to","town",89);
@@ -32,7 +32,7 @@ public final class StatisticalIntegrityTest {
         assertEquals(0.0,p.gemmaEvidence("","to","go","en").get(0).recent,0.0);
         p.restoreRecent(PredictionModel.recentContextKey("go","to"),
             String.join("\u001f",Collections.nCopies(9,"town")));
-        assertEquals("town",p.predictPersonal("","to","go","en",6).get(0));
+        assertEquals("work",p.predictPersonal("","to","go","en",6).get(0));
     }
     @Test public void selectedOnlyLegacyRecordRemainsInclusiveAfterManualUseAndUndo(){
         PredictionModel p=new PredictionModel();

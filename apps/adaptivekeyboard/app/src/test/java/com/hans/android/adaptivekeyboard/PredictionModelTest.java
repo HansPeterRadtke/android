@@ -184,7 +184,7 @@ public class PredictionModelTest {
         assertEquals("go",m.predict("","to","want").get(0));
         assertEquals("go",m.predict("g","to","want").get(0));
     }
-    @Test public void lastSelectedWordBeatsOlderChoiceForTheSamePrefix() throws Exception {
+    @Test public void equalLifetimePrefixCountsHaveStableTie() throws Exception {
         PredictionModel model=new PredictionModel();
         model.addBaseWord("help",0,"en");
         model.addBaseWord("hello",800,"en");
@@ -325,7 +325,7 @@ public class PredictionModelTest {
         assertEquals("newword",model.predict("new","let's","okay",
             java.util.Map.of("newword",1000.0),"en").get(0));
     }
-    @Test public void lifetimeFrequencyAndMovingAverageAreBothUsed(){
+    @Test public void lifetimeFrequencyIsNotOverriddenByMovingAverage(){
         PredictionModel model=new PredictionModel();
         model.addBaseWord("gehen",1,"de");
         model.addBaseWord("bleiben",8,"de");
@@ -334,7 +334,7 @@ public class PredictionModelTest {
         model.learnTyped("bleiben","möchte","");
         assertEquals("gehen",model.predict("","möchte","").get(0));
         for(int i=0;i<8;i++)model.learnTyped("bleiben","möchte","");
-        assertEquals("bleiben",model.predict("","möchte","").get(0));
+        assertEquals("gehen",model.predict("","möchte","").get(0));
         assertEquals(2,model.predictPersonal("","möchte","","de").size());
         assertEquals(2,model.predict("","möchte","").size());
     }
@@ -350,17 +350,17 @@ public class PredictionModelTest {
         restored.restorePair("let's","stay",12);
         restored.restoreRecent("let's",data);
         assertEquals(live.predict("","let's",""),restored.predict("","let's",""));
-        assertEquals("stay",restored.predict("","let's","").get(0));
+        assertEquals("go",restored.predict("","let's","").get(0));
         PredictionModel.Event temporary=restored.learnTyped("hello","let's","");
         restored.undo(temporary);
         assertFalse(restored.predict("","let's","").contains("hello"));
     }
-    @Test public void latestExactContextHasPriorityOverUnrelatedRecentUses(){
+    @Test public void equalExactContextCountsHaveStableTieDespiteUnrelatedUses(){
         PredictionModel model=new PredictionModel();
         model.learnTyped("going","let's","we");
         model.learnTyped("start","let's","we");
         model.learnTyped("going","let's","i");
-        assertEquals("start",model.predict("","let's","we").get(0));
+        assertEquals("going",model.predict("","let's","we").get(0));
         assertTrue(model.predictPersonal("","let's","we","en").stream()
             .allMatch(w->w.equals("going")||w.equals("start")));
     }
@@ -431,13 +431,13 @@ public class PredictionModelTest {
         m.undo(first);
         assertFalse(m.predict("","","").isEmpty());
     }
-    @Test public void observedSentenceStartsUseFrequencyAndRecentUsageOnly() {
+    @Test public void observedSentenceStartsUseLifetimeFrequencyOnly() {
         PredictionModel m=new PredictionModel();
         for(int i=0;i<10;i++)m.learnTyped("Hallo","","");
         m.learnTyped("Guten","","");
         assertEquals("Hallo",m.predict("","","").get(0));
         for(int i=0;i<8;i++)m.learnTyped("Guten","","");
-        assertEquals("Guten",m.predict("","","").get(0));
+        assertEquals("Hallo",m.predict("","","").get(0));
         assertEquals(2,m.predictPersonal("","","","de").size());
         // Only two words have actually been confirmed as openings.
         assertEquals(2,m.predict("","","").size());

@@ -1,6 +1,15 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.54.0 — model-scored sentence boundaries (December 9, 2026)
+## Current version 0.55.0 — confirmed uses and clipboard actions (December 13, 2026)
+
+- The top statistical row ranks observed exact two-word continuations by total lifetime uses, with stable ties. A less frequent recent use does not displace a more frequent exact-context word from the middle.
+- Typed and accepted suggestions share the inclusive confirmed-use count. Observed pasted text is learned when inserted, including repeated and final words; copying alone does not count. Explicit Send, host clear, editor/view finalization, and reversible paused-word confirmation cover last-word boundaries. Ordinary search and no-suggestions prose fields can learn; sensitive, incognito, and explicitly opted-out editors remain excluded.
+- Long-press a clipboard item to reveal Delete (Löschen), Move up (Nach oben), and Move down (Nach unten). The database stores the reordered list, and a still-current deleted clip is not automatically reimported.
+- The existing schema-8 database, model identity, and signing key are retained. The model weights are unchanged. The earlier independently ranked six-candidate and literal line-context corrections are included.
+- Verification: all 256 JVM tests passed. The numbered 0.55.0 APK passed six Android instrumentation suites, including actual repeated typed sends, host clears, selected-word counts, exact triple counts, stable center rank, paused spelling replacement, clipboard insertion and ordering/deletion, host editor paste, statistical integrity, legacy-source migration, database reopen, sixteen literal line-context predictions and forty-eight independent-six comparisons. Original QA packages, database fingerprint, preferences and default IME were restored. Evidence: `/data/var/keyboard-gemma-270m-test/confirmed-uses-20261213/`.
+- Android does not guarantee visibility of every host-side edit. Learning from external insertion is restricted to unambiguous reported editor changes; initial preexisting text is not counted. Previously missing history cannot be reconstructed, and the physical phone has not been tested.
+
+## Version 0.54.0 — model-scored sentence boundaries (December 9, 2026)
 
 The word-only native inference path discarded punctuation even when the
 model strongly preferred to end a sentence, forcing continuation with

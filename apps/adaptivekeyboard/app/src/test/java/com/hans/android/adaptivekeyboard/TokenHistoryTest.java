@@ -62,12 +62,12 @@ public class TokenHistoryTest {
             history.predict(editing.previous,editing.prefix,3),
             history.predict(editing.prefix,"",3),3,""));
     }
-    @Test public void realWordRecencyStillOutweighsOlderObservations() {
+    @Test public void lifetimeTokenCountsOutweighRecentObservations() {
         TokenHistory history=new TokenHistory();
         for(int i=0;i<60;i++)history.learn("well","then");
         assertEquals("then",history.predict("well","",3).get(0));
         for(int i=0;i<8;i++)history.learn("well","maybe");
-        assertEquals("maybe",history.predict("well","",3).get(0));
+        assertEquals("then",history.predict("well","",3).get(0));
         assertTrue(history.predict("else","",3).isEmpty());
     }
 }
