@@ -9,8 +9,27 @@ import java.util.List;
 final class InsertedTextLearning {
     record Use(String word,String previous,String beforePrevious,String tokenPrevious,boolean symbol) {}
     static List<Use> uses(String left,String inserted,boolean joinDraft) {
+        return uses(left,inserted,joinDraft,GeneratedDiagnostic.spans(inserted));
+    }
+    static List<Use> uses(String left,String inserted,boolean joinDraft,
+            List<GeneratedDiagnostic.Span> excluded) {
         List<Use> result=new ArrayList<>();
         if(inserted==null||inserted.isEmpty())return result;
+        int offset=0;
+        String context=left;
+        boolean join=joinDraft;
+        for(GeneratedDiagnostic.Span report:excluded){
+            if(report.start()>offset)
+                ordinaryUses(result,context,inserted.substring(offset,report.start()),join);
+            // Do not create fictitious transitions from a report's last
+            // column name to the user's next real sentence.
+            offset=report.end();context="";join=false;
+        }
+        if(offset<inserted.length())
+            ordinaryUses(result,context,inserted.substring(offset),join);
+        return result;
+    }
+    private static void ordinaryUses(List<Use> result,String left,String inserted,boolean joinDraft){
         String context=left==null?"":left;
         // A literal paste may continue an unconfirmed typed word. Otherwise
         // each paste is a new confirmed use even when two clips are adjacent.
@@ -30,6 +49,5 @@ final class InsertedTextLearning {
                 result.add(new Use(t.text,"","",previousToken,true));
             }
         }
-        return result;
     }
 }

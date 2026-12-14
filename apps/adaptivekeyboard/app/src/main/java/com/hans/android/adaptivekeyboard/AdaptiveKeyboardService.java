@@ -770,17 +770,19 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     }
     private void learnInserted(String left,String inserted,boolean external){
         if(!learnsMessageText()||inserted==null||inserted.isEmpty())return;
+        List<GeneratedDiagnostic.Span> excluded=GeneratedDiagnostic.spans(inserted);
+        boolean generatedFirst=!excluded.isEmpty()&&excluded.get(0).start()==0;
         boolean join=(draft.hasInput()||pendingLocalWord)&&!GrammarTokens.activeWord(left).isEmpty();
-        // If the insertion begins at a separator, finalize the previous
+        // If the insertion begins at a separator or generated report, finalize the previous
         // typed word first. Otherwise learn the joined spelling just once.
         if(draft.hasInput()||pendingLocalWord){
-            boolean joinsFirst=join&&!Character.isWhitespace(inserted.codePointAt(0))&&
+            boolean joinsFirst=join&&!generatedFirst&&!Character.isWhitespace(inserted.codePointAt(0))&&
                 Character.isLetterOrDigit(inserted.codePointAt(0));
             if(!joinsFirst)finishTypedDraft();
             join=joinsFirst;draft.reset();clearPendingLocal();
         }
         clearSavedDraft();
-        for(InsertedTextLearning.Use use:InsertedTextLearning.uses(left,inserted,join)){
+        for(InsertedTextLearning.Use use:InsertedTextLearning.uses(left,inserted,join,excluded)){
             if(use.symbol()){rememberToken(use.tokenPrevious(),use.word());continue;}
             PredictionModel.Event event=predictions.learnTyped(use.word(),use.previous(),use.beforePrevious());
             database.persist(event,use.word(),1);catchupTyped(event,use.word());

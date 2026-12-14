@@ -317,6 +317,36 @@ final class ConfirmedInputCheck {
             count(db,"xenopa",1,0);count(db,"rupena",1,0);
             ui(i,()->e.setText(""));SystemClock.sleep(200);
             count(db,"xenopa",1,0);count(db,"rupena",1,0);
+            // The diagnostic is machine-generated data, not a writing
+            // sample. Test a real host Paste and the persistent IME clipboard.
+            String diagnostic="KontextTastatur 0.56.0 – Leistungsdiagnose\n"+
+                "Model: LFM2.5 230M QAD Q4_0\nAndroid API: 31\n"+
+                "Saved unique words: 1749\nConfirmed word uses: 7499\n"+
+                "LLM-Laufzeit: Median 282 ms (20 Messungen), zuletzt 513 ms.\n"+
+                "Tokenberechnung: 3 Batches, 22 Tokens, 0 wiederverwendete und 1 verworfene Pfade.\n"+
+                "Timing samples, oldest first (milliseconds; final six columns are counts):\n"+
+                "sample,total,planning,editor,statistics,candidates,queue,model_start_jni_other,context,token_inference,selection,display,batches,tokens,reused_paths,pruned_paths,prompt_tokens,reused_context_tokens\n"+
+                "1,254,56,1,2,6,12,1,19,128,22,7,1,14,0,0,26,25\n";
+            drained(db);
+            long priorWords=scalar(db,"SELECT coalesce(sum(typed),0) FROM words");
+            long priorPairs=scalar(db,"SELECT coalesce(sum(cnt),0) FROM pairs");
+            long priorTriples=scalar(db,"SELECT coalesce(sum(cnt),0) FROM triples");
+            long priorTokens=scalar(db,"SELECT coalesce(sum(cnt),0) FROM token_pairs");
+            ui(i,()->{cb.setPrimaryClip(ClipData.newPlainText("KontextTastatur Debug",diagnostic));e.onTextContextMenuItem(android.R.id.paste);});
+            untilText(i,e,diagnostic);SystemClock.sleep(400);
+            ui(i,()->e.setText(""));untilText(i,e,"");SystemClock.sleep(300);
+            action(i,"showMode",String.class,"clipboard");
+            String preview=diagnostic.length()>300?diagnostic.substring(0,300)+"…":diagnostic;
+            clipRow(i,preview,false);untilText(i,e,diagnostic);SystemClock.sleep(400);
+            ui(i,()->e.setText(""));untilText(i,e,"");SystemClock.sleep(300);
+            action(i,"showMode",String.class,"letters");
+            drained(db);
+            if(priorWords!=scalar(db,"SELECT coalesce(sum(typed),0) FROM words")||
+                priorPairs!=scalar(db,"SELECT coalesce(sum(cnt),0) FROM pairs")||
+                priorTriples!=scalar(db,"SELECT coalesce(sum(cnt),0) FROM triples")||
+                priorTokens!=scalar(db,"SELECT coalesce(sum(cnt),0) FROM token_pairs"))
+                throw new AssertionError("Generated diagnostic contaminated personal learning");
+            android.util.Log.i("ConfirmedUsesQA","PASS both diagnostic paste paths leave all learning totals unchanged");
             report.append("PASS: real IME repeated typed sentences, Send/host clear, selected word, exact triple, stable center rank, paste including final word, no copy learning, clipboard long-press up/down/delete, Android editor paste.\n");
         }finally{
             ui(i,()->{if(original[0]!=null)cb.setPrimaryClip(original[0]);else if(android.os.Build.VERSION.SDK_INT>=28)cb.clearPrimaryClip();a.finish();});
