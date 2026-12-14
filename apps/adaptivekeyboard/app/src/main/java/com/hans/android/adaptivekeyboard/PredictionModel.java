@@ -85,6 +85,19 @@ public final class PredictionModel {
     }
     private static final Sources UNKNOWN_SOURCE=new Sources(0,0);
     private final Map<String,Sources> pairSources=new HashMap<>(),tripleSources=new HashMap<>();
+    // Derived in-memory view only. Persisted inclusive/manual/selected
+    // counts and exact-context statistical ranking remain unchanged.
+    private Map<String,Integer> diagnosticTopicDiscounts;
+    private void invalidateDiagnosticProfile(String b,String a,String w){
+        if(HistoricalDiagnosticProfile.relevant(b,a,w))diagnosticTopicDiscounts=null;
+    }
+    synchronized Map<String,Integer> diagnosticTopicDiscounts(){
+        if(diagnosticTopicDiscounts==null)
+            diagnosticTopicDiscounts=HistoricalDiagnosticProfile.estimate(tripleSources.keySet(),
+                k->tripleSources.getOrDefault(k,UNKNOWN_SOURCE).manual);
+        return diagnosticTopicDiscounts;
+    }
+
     private static void setSources(Map<String,Sources> target,String key,int total,int manual,int selected){
         if(total<=0||manual<0||selected<0||(long)manual+selected>total||manual==0&&selected==0)
             target.remove(key);
@@ -175,6 +188,7 @@ public final class PredictionModel {
         if(!b.isEmpty()&&!a.isEmpty()) {
             adjust(triples,key(b,a,word),1);
             adjustSources(tripleSources,key(b,a,word),get(triples,key(b,a,word)),selected,1);
+            if(!selected)invalidateDiagnosticProfile(b,a,word);
             adjust(pairWithContext,key(a,word),1);
             contextEvicted=PersonalNextWords.append(recentByPrevious.computeIfAbsent(
                 recentContextKey(b,a),k->new java.util.ArrayDeque<>(PersonalNextWords.WINDOW)),word);
@@ -241,6 +255,7 @@ public final class PredictionModel {
             adjust(triples,key(e.beforePrevious,e.previous,e.word),-1);
             adjustSources(tripleSources,key(e.beforePrevious,e.previous,e.word),
                 get(triples,key(e.beforePrevious,e.previous,e.word)),e.selected,-1);
+            if(!e.selected)invalidateDiagnosticProfile(e.beforePrevious,e.previous,e.word);
             adjust(pairWithContext,key(e.previous,e.word),-1);
             if(get(triples,key(e.beforePrevious,e.previous,e.word))==0) {
                 Set<String> after=nextByTwoPrevious.get(key(e.beforePrevious,e.previous));
@@ -286,6 +301,7 @@ public final class PredictionModel {
         if(count<=0 || !PersonalNextWords.valid(word))return;
         Integer old=triples.put(key(b,a,word),count);
         setSources(tripleSources,key(b,a,word),count,manual,selected);
+        invalidateDiagnosticProfile(b,a,word);
         adjust(pairWithContext,key(a,word),count-(old==null?0:old));
         rememberNext(a,b,word);
     }
@@ -329,7 +345,7 @@ public final class PredictionModel {
             else {w.typed=0;w.selected=0;w.lastUsedMs=0;
                 if(w.lexicalSurface!=null)w.surface=w.lexicalSurface;}
         }
-        learnedKeys.clear();pairs.clear();triples.clear();pairSources.clear();tripleSources.clear();pairWithContext.clear();recentByPrevious.clear();choices.clear();choiceTimes.clear();
+        learnedKeys.clear();pairs.clear();triples.clear();pairSources.clear();tripleSources.clear();diagnosticTopicDiscounts=null;pairWithContext.clear();recentByPrevious.clear();choices.clear();choiceTimes.clear();
         latestChoiceByPrefix.clear();rejections.clear();nextByPrevious.clear();
         nextByTwoPrevious.clear();commonPrefixCache.clear();indexDirty=true;
     }
@@ -561,12 +577,16 @@ public final class PredictionModel {
     /** Observed topic vocabulary, without invented
      * historical sentences or model-score bonuses. */
     synchronized List<String> subjectTerms(String language){
+        Map<String,Integer> diagnostic=diagnosticTopicDiscounts();
         Map<String,Double> scores=new HashMap<>();
         Map<String,String> forms=new HashMap<>();
         for(String k:learnedKeys){
             Word w=words.get(k);
-            int manual=w==null?0:Math.max(0,w.typed-w.selected);
-            if(manual<2||k.length()<4||!PersonalNextWords.valid(w.surface)||w.surface.length()>32)continue;
+            int manual=w==null?0:Math.max(0,w.typed-w.selected-diagnostic.getOrDefault(k,0));
+            // Bare numbers are valid confirmed words and prefix candidates,
+            // but never independent lexical topics for another message.
+            if(manual<2||k.length()<4||!k.codePoints().anyMatch(Character::isLetter)||
+                !PersonalNextWords.valid(w.surface)||w.surface.length()>32)continue;
             int rank="de".equals(language)?w.deRank:w.enRank;
             double signal=signal(k);
             if(rank<500||("de".equals(language)&&signal>.5)||("en".equals(language)&&signal<-.5))continue;

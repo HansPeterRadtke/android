@@ -1272,7 +1272,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                                 KeyboardLayoutPolicy.predictsIn(mode)){
                                 updateLlmRow(lower,revision);
                                 if(traceTicket>=0&&isolatedQualityField()&&lastCandidateRevision==revision)
-                                    PredictionTrace.record(traceTicket,revision,"context_statistics_symbols_054",
+                                    PredictionTrace.record(traceTicket,revision,"context_statistics_symbols_058",
                                         localModelRequest,statistical,generated,lower,
                                         Arrays.asList(visibleWords.clone()),metrics);
                                 if(!lower.isEmpty()&&metrics[4]>0&&lastCandidateRevision==revision){
