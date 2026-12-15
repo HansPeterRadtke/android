@@ -568,7 +568,11 @@ public final class PredictionModel {
             List<String> observed=new ArrayList<>();
             Set<String> used=new HashSet<>();
             for(String x:personal)used.add(norm(x));
-            for(String x:learnedKeys)if(x.startsWith(prefix)&&!used.contains(x)){
+            // The learned vocabulary is already a sorted NavigableSet.
+            // Start at the prefix, and stop at its first nonmatching key.
+            for(String x:learnedKeys.tailSet(prefix,true)){
+                if(!x.startsWith(prefix))break;
+                if(used.contains(x))continue;
                 Word record=words.get(x);
                 if(record!=null&&Math.max(record.typed,record.selected)>0)observed.add(x);
             }
@@ -747,7 +751,12 @@ public final class PredictionModel {
         List<String> ranked=new ArrayList<>(found);
         java.util.function.ToDoubleFunction<String> score=word->shortcutPriority(word)
             +12*Math.log1p(get(pairs,key(a,word)))+18*Math.log1p(get(triples,key(b,a,word)));
-        ranked.sort((x,y)->{int c=Double.compare(score.applyAsDouble(y),score.applyAsDouble(x));
+        // Each candidate's score is deterministic under this synchronized
+        // method. Avoid recomputing context map lookups and logarithms for
+        // every comparator call in the sort.
+        Map<String,Double> scores=new HashMap<>();
+        for(String word:ranked)scores.put(word,score.applyAsDouble(word));
+        ranked.sort((x,y)->{int c=Double.compare(scores.get(y),scores.get(x));
             return c==0?x.compareTo(y):c;});
         List<String> result=new ArrayList<>();
         for(String word:ranked){

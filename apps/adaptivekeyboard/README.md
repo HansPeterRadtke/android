@@ -1,6 +1,13 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.61.0 — contextual word suggestions after a comma (December 15, 2026)
+## Current version 0.62.0 — faster personalized prefix and spelling preparation (December 15, 2026)
+
+- Use the existing sorted learned-key index to visit only matching prefixes; compute each contextual spelling score once before sorting. Learning, undo, counts, model identity and independent upper/lower rows are unchanged.
+- At 1,749 learned words, median prefix preparation fell from 148.260 to 86.771 microseconds, and spelling preparation from 964.169 to 555.828 microseconds. Across three fixture sizes and learning/undo changes, 972 candidate comparisons matched exactly (plus three fixture-size labels). These are host component benchmarks, not end-to-end physical-phone latency.
+- All 276 JVM tests and all eight Android suites passed, including four comma contexts and twenty actual touchscreen selections. The isolated emulator's original packages, preferences, default IME and logical learning fingerprint were restored. The numbered APK passed signing continuity verification against 0.61.0 and is published in Nitro Explorer as `kontexttastatur-0.62.0-debug.apk`. Physical verification is still pending; Blackview remains on 0.59.0 with the keyguard showing, Ulefone is disconnected.
+- Evidence: `/data/var/keyboard-gemma-270m-test/prefix-preparation-20261215/` (paired benchmarks and numbered regression results). General personalized prose quality remains unresolved.
+
+## Version 0.61.0 — contextual word suggestions after a comma (December 15, 2026)
 
 - Global comma-to-word transitions cannot rank as independent lexical continuations. They aggregate unrelated prose, languages and numerical lists; the existing word pair/triple model retains the actual preceding words instead. Contextual numbers remain eligible and stored counts are preserved. Genuine symbol continuations and the independent lower neural row remain supported. The same contextual policy applies before and after the space following a comma.
 - Injected high-count unrelated numbers and words into the disposable emulator's in-memory comma history; actual displayed upper rows retained the separately observed English and German continuations in all four cases, without unrelated global candidates. All 274 JVM tests passed, including contextual numerical-list prediction and preservation of the raw comma counts. All eight Android suites passed, including twenty real touchscreen selections, with original emulator data and packages restored. The first seven-suite run failed the test's queued synchronization gate; the new test protects the gate from stale task replacement only until it starts, then restores the normal production executor policy. General language quality remains unresolved; the rollout had a different fixture history than the earlier comparison.
