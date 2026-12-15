@@ -87,7 +87,7 @@ final class PredictionPresentationCheck {
                     !before.equals(field(s,"lastSuggestionBefore"))||
                     !Objects.equals(field(s,"predictionRevision"),field(s,"lastCandidateRevision")))return;
                 var shown=rows(s,before,first,end);
-                if(!shown.isEmpty())ready.set(shown);
+                if(first==0||!shown.isEmpty())ready.set(shown);
             });
             if(ready.get()!=null)return ready.get();
             SystemClock.sleep(35);
@@ -140,7 +140,12 @@ final class PredictionPresentationCheck {
             if(emu)ui(i,()->{
                 TokenHistory h=(TokenHistory)field(service(),"tokenHistory");
                 for(int n=0;n<30;n++){h.learn("file",",");h.learn(",",",");h.learn(",",",,");}
-                h.learn(",","please");h.learn(",","check");h.learn(",","again");
+                for(int n=0;n<100;n++){h.learn(",","987654321");h.learn(",","unrelatedfixture");}
+                PredictionModel p=(PredictionModel)field(service(),"predictions");
+                for(int n=0;n<30;n++){
+                    p.learnTyped("please","file","the");
+                    p.learnTyped("weil","stimmt","Das");
+                }
             });
             for(String seed:List.of("Please check the file,","Please check the file, ","Das stimmt,","Das stimmt, ")){
                 AtomicReference<ExecutorService> worker=new AtomicReference<>();
@@ -149,6 +154,8 @@ final class PredictionPresentationCheck {
                     worker.set((ExecutorService)field(service(),"neuralWorker"));
                 });
                 CountDownLatch running=new CountDownLatch(1),release=new CountDownLatch(1);
+                AtomicReference<java.util.concurrent.RejectedExecutionHandler> originalPolicy=new AtomicReference<>();
+                AtomicReference<Runnable> gateTask=new AtomicReference<>();
                 ui(i,()->{
                     var s=service();
                     call(s,"clearPredictionRows");
@@ -159,10 +166,23 @@ final class PredictionPresentationCheck {
                     }
                     java.util.concurrent.ThreadPoolExecutor executor=(java.util.concurrent.ThreadPoolExecutor)worker.get();
                     executor.getQueue().clear();
-                    executor.execute(()->{
+                    // A late editor callback can enqueue a prediction while
+                    // the test gate is waiting behind existing inference.
+                    // Protect just the queued gate against DiscardOldestPolicy.
+                    // Restore the production policy before testing the new
+                    // editor revision, including the actual queued inference.
+                    var previous=executor.getRejectedExecutionHandler();
+                    originalPolicy.set(previous);
+                    Runnable gate=()->{
+                        executor.setRejectedExecutionHandler(previous);
                         running.countDown();
                         try{release.await(30,TimeUnit.SECONDS);}catch(InterruptedException ex){Thread.currentThread().interrupt();}
+                    };
+                    gateTask.set(gate);
+                    executor.setRejectedExecutionHandler((task,pool)->{
+                        if(!pool.getQueue().contains(gate))previous.rejectedExecution(task,pool);
                     });
+                    executor.execute(gate);
                 });
                 List<String> upper;
                 try{
@@ -175,12 +195,24 @@ final class PredictionPresentationCheck {
                         blank(s,seed,0,6); // actual pending state, not a screenshot assumption
                     });
                     upper=awaitRow(i,c,e,seed,0,3,10000);
+                    if(emu){
+                        if(upper.contains("987654321")||upper.contains("unrelatedfixture"))
+                            throw new AssertionError("Unrelated global comma history in upper row: "+upper);
+                        String expected=seed.startsWith("Please")?"please":"weil";
+                        if(!upper.stream().anyMatch(expected::equalsIgnoreCase))
+                            throw new AssertionError("Missing contextual personal candidate: "+upper);
+                    }
                     ui(i,()->{
                         AdaptiveKeyboardService s=service();
                         if(!bound(c,e,s))throw new AssertionError("Wrong editor during neural wait");
                         blank(s,seed,3,6); // model worker deliberately still held
                     });
-                }finally{release.countDown();}
+                }finally{
+                    release.countDown();
+                    var executor=(java.util.concurrent.ThreadPoolExecutor)worker.get();
+                    if(originalPolicy.get()!=null)executor.setRejectedExecutionHandler(originalPolicy.get());
+                    if(gateTask.get()!=null)executor.remove(gateTask.get());
+                }
                 long start=SystemClock.elapsedRealtime();
                 List<String> lower=awaitRow(i,c,e,seed,3,6,15000);
                 long elapsed=SystemClock.elapsedRealtime()-start;

@@ -1,6 +1,12 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.60.0 — cached personalized topic preparation (December 15, 2026)
+## Current version 0.61.0 — contextual word suggestions after a comma (December 15, 2026)
+
+- Global comma-to-word transitions cannot rank as independent lexical continuations. They aggregate unrelated prose, languages and numerical lists; the existing word pair/triple model retains the actual preceding words instead. Contextual numbers remain eligible and stored counts are preserved. Genuine symbol continuations and the independent lower neural row remain supported. The same contextual policy applies before and after the space following a comma.
+- Injected high-count unrelated numbers and words into the disposable emulator's in-memory comma history; actual displayed upper rows retained the separately observed English and German continuations in all four cases, without unrelated global candidates. All 274 JVM tests passed, including contextual numerical-list prediction and preservation of the raw comma counts. All eight Android suites passed, including twenty real touchscreen selections, with original emulator data and packages restored. The first seven-suite run failed the test's queued synchronization gate; the new test protects the gate from stale task replacement only until it starts, then restores the normal production executor policy. General language quality remains unresolved; the rollout had a different fixture history than the earlier comparison.
+- Published signed upgrade `kontexttastatur-0.61.0-debug.apk` in Nitro Explorer. Evidence: `/data/var/keyboard-gemma-270m-test/comma-context-20261215/gate-protection/`. Blackview remained on 0.59.0 after the 0.60.0 install attempt failed while dozing with keyguard showing; the phone database and model checksums were unchanged. The new version has not yet been physically tested. Ulefone was disconnected.
+
+## Version 0.60.0 — cached personalized topic preparation (December 15, 2026)
 
 - Cache the derived English and German topic lists, invalidating on confirmed learning, undo, restored counts, relevant dictionary changes and diagnostic-profile changes. The underlying counts, ranking, model and independent prediction rows are unchanged.
 - All 272 JVM tests and all seven Android instrumentation suites passed; original emulator packages, database, preferences and default IME were restored. The host benchmark at 1,749 learned terms measured median topic computation of 5,637 microseconds versus 1.145 microseconds on a cache hit; this is a component benchmark, not typing-to-display latency. Sixty learning/undo cycles preserved exact results.

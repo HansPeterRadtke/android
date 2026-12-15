@@ -142,6 +142,17 @@ public final class TokenHistory {
         });
         return ranked.subList(0,Math.min(limit,ranked.size()));
     }
+    /** The comma alone is not a lexical context. Global comma-to-word
+     * counts conflate prose, numerical lists and unrelated languages.
+     * Keep all stored observations and real symbol continuations; lexical
+     * predictions across a comma come from the separate word pair/triple
+     * model, which already retains the preceding words. */
+    synchronized List<String> predictForEditor(String preceding,String rawPrefix,int limit,
+                                               java.util.function.Predicate<String> allowed){
+        boolean comma=",".equals(norm(preceding));
+        return predict(preceding,rawPrefix,limit,
+            word->allowed.test(word)&&(!comma||isSymbol(word)));
+    }
     public synchronized List<String> predictSymbols(String preceding,String rawPrefix,int limit){
         if(limit<=0)return Collections.emptyList();
         String a=norm(preceding),prefix=norm(rawPrefix);

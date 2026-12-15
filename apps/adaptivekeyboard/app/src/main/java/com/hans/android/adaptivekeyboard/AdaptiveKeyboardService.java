@@ -1158,7 +1158,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             String tokenPrev=tokenContext.previous;
             boolean symbolPrefix=TokenHistory.isSymbol(tokenPrefix);
             PunctuationSuggestions punctuation=PunctuationSuggestions.forEditor(before);
-            List<String> tokens=tokenHistory.predict(tokenPrev,tokenPrefix,6,punctuation::allows);
+            List<String> tokens=tokenHistory.predictForEditor(tokenPrev,tokenPrefix,6,punctuation::allows);
             // The primary word ranker has more context for an ordinary predecessor.
             if(!context.previous.isEmpty() &&
                 TextContext.normalize(tokenPrev).equals(TextContext.normalize(context.previous))) {
@@ -1173,11 +1173,13 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 // its observed next words immediately, without requiring a
                 // space, alongside longer punctuation-run completions.
                 tokens=SuggestionMixer.merge(tokens,
-                    tokenHistory.predict(tokenPrefix,"",6,punctuation::allows),6,"");
+                    tokenHistory.predictForEditor(tokenPrefix,"",6,punctuation::allows),6,"");
             }
             final String filterPrefix=symbolPrefix?"":tokenPrefix;
             final List<String> tokenChoices=tokens;
-            List<String> personalWords=symbolPrefix?Collections.emptyList():
+            // The lexical context is still valid immediately after a comma.
+            // Treat the active mark like its space-terminated equivalent.
+            List<String> personalWords=symbolPrefix&&!",".equals(tokenPrefix)?Collections.emptyList():
                 predictions.predictPersonal(context.prefix,context.previous,
                     context.beforePrevious,language,6);
             // Use all observed sentence words. A verb several words earlier
