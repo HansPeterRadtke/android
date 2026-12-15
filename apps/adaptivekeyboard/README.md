@@ -1,6 +1,13 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.62.0 — faster personalized prefix and spelling preparation (December 15, 2026)
+## Current version 0.63.0 — learned symbols and editor receipt scheduling (December 15, 2026)
+
+- Filter valid learned punctuation before applying the candidate limit, so high-frequency lexical transitions cannot hide a genuinely observed mark. The separate lexical ranker still owns contextual word and number prediction, and the independent neural row receives only allowed marks. Existing stored counts and model weights are retained.
+- Register the editor's extracted-text monitor on a dedicated bounded executor rather than the replaceable prediction queue, and reconcile confirmed input before expensive candidate ranking. The prior intermittent host-paste learning failure and repeated-selection test failure are retained in the evidence; the repaired build passed the complete suite once, not proof that the intermittent failure is permanently eliminated.
+- All 278 JVM tests and all eight Android suites passed, including real host paste, numerical counts, four comma contexts, the mark retained despite seven higher-count lexical transitions, 48 independent-six comparisons, and twenty real touchscreen selections. The original emulator packages, default IME, preferences and logical database fingerprint were restored. Signing continuity and the versioned APK in Nitro Explorer were verified. Both physical handsets were absent from G3 ADB and mDNS on the subsequent check; no handset was modified. General personalized prose quality and physical latency remain unresolved.
+- Evidence: `/data/var/keyboard-gemma-270m-test/symbol-budget-20261215/receipt-repair-20261215/` (complete build, eight suite results, restore evidence and release hashes).
+
+## Version 0.62.0 — faster personalized prefix and spelling preparation (December 15, 2026)
 
 - Use the existing sorted learned-key index to visit only matching prefixes; compute each contextual spelling score once before sorting. Learning, undo, counts, model identity and independent upper/lower rows are unchanged.
 - At 1,749 learned words, median prefix preparation fell from 148.260 to 86.771 microseconds, and spelling preparation from 964.169 to 555.828 microseconds. Across three fixture sizes and learning/undo changes, 972 candidate comparisons matched exactly (plus three fixture-size labels). These are host component benchmarks, not end-to-end physical-phone latency.

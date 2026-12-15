@@ -314,7 +314,20 @@ final class ConfirmedInputCheck {
             ui(i,()->e.setText(""));SystemClock.sleep(300);
             ui(i,()->{cb.setPrimaryClip(ClipData.newPlainText("fixture","xenopa rupena"));e.onTextContextMenuItem(android.R.id.paste);});
             untilText(i,e,"xenopa rupena");SystemClock.sleep(400);
-            count(db,"xenopa",1,0);count(db,"rupena",1,0);
+            try{count(db,"xenopa",1,0);count(db,"rupena",1,0);}
+            catch(AssertionError failure){
+                ui(i,()->{
+                    var s=service();
+                    var receipt=(EditorInsertionReceipt)field(s,"inputReceipt");
+                    android.util.Log.e("ConfirmedUsesQA","Host paste failure: known="+receipt.known()+
+                        " leftLength="+receipt.left().length()+" rightLength="+receipt.right().length()+
+                        " stale="+receipt.stale()+" monitorHadText="+field(s,"monitorHadText")+
+                        " composing="+field(s,"composingExternal")+" mode="+field(s,"mode")+
+                        " revision="+field(s,"predictionRevision")+" rendered="+field(s,"lastCandidateRevision")+
+                        " actualLength="+e.length()+" caret="+e.getSelectionStart()+"/"+e.getSelectionEnd());
+                });
+                throw failure;
+            }
             ui(i,()->e.setText(""));SystemClock.sleep(200);
             count(db,"xenopa",1,0);count(db,"rupena",1,0);
             // The diagnostic is machine-generated data, not a writing

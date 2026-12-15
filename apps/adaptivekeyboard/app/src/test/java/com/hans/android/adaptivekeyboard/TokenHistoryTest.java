@@ -70,4 +70,33 @@ public class TokenHistoryTest {
         assertEquals("then",history.predict("well","",3).get(0));
         assertTrue(history.predict("else","",3).isEmpty());
     }
+    @Test public void ordinaryPredecessorDoesNotHideObservedMarksBehindFrequentWords(){
+        TokenHistory h=new TokenHistory();
+        for(String word:List.of("one","two","three","four","five","six","seven"))
+            h.restore("file",word,100);
+        h.restore("file",",",8);h.restore("file",".",3);
+        assertFalse(h.predict("file","",6).contains(","));
+        var policy=PunctuationSuggestions.forEditor("the file ");
+        assertEquals(List.of(",","."),
+            h.predictForEditor("file","",6,true,policy::allows));
+        assertEquals(List.of("please",",","check"),SuggestionMixer.personalAndSymbols(
+            List.of("please","check","again"),
+            h.predictForEditor("file","",6,true,policy::allows),3,""));
+        assertEquals(6,h.predict("file","",6).size());
+        assertTrue(h.predictForEditor("file","pr",6,true,policy::allows).isEmpty());
+    }
+    @Test public void nativeLearnedMarkBudgetRejectsInvalidCombinationsBeforeLimit(){
+        TokenHistory h=new TokenHistory();
+        for(String mark:List.of(",,",",,,",",,,,",",,,,,",",,,,,,",",,,,,,,"))
+            h.restore("file",mark,100);
+        h.restore("file",",)",1);
+        var policy=PunctuationSuggestions.forEditor("file,");
+        assertFalse(h.predictSymbols("file",",",6).contains(",)"));
+        assertEquals(List.of(",)"),h.predictSymbols("file",",",6,policy::allows));
+        // Valid global extensions also survive invalid local counts, without
+        // rewriting any observed history.
+        h.restore("other",",]",2);
+        assertEquals(List.of(",)",",]"),h.predictSymbols("file",",",6,policy::allows));
+        assertEquals(6,h.predictSymbols("file",",",6).size());
+    }
 }

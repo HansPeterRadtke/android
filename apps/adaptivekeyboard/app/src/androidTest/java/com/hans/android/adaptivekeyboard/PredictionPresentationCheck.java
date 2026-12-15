@@ -250,6 +250,25 @@ final class PredictionPresentationCheck {
                 }
                 if(!inserted)throw new AssertionError("Actual candidate insertion failed: "+expected);
             }
+            if(emu){
+                String seed="Please check the fixtureterm ";
+                ui(i,()->{
+                    var s=service();
+                    if(!bound(c,e,s))throw new AssertionError("Wrong focused editor");
+                    TokenHistory h=(TokenHistory)field(s,"tokenHistory");
+                    for(String word:List.of("one","two","three","four","five","six","seven"))
+                        h.restore("fixtureterm",word,100);
+                    h.restore("fixtureterm",",",8);
+                    PredictionModel p=(PredictionModel)field(s,"predictions");
+                    for(int n=0;n<30;n++)p.learnTyped("please","fixtureterm","the");
+                    e.setText(seed);e.setSelection(e.length());
+                    call(s,"refreshSuggestions");
+                });
+                var upper=awaitRow(i,c,e,seed,0,3,10000);
+                if(!upper.contains(",")||!upper.stream().anyMatch("please"::equalsIgnoreCase))
+                    throw new AssertionError("Observed comma disappeared behind frequent word transitions: "+upper);
+                report.append("Observed mark retained with seven higher-count lexical transitions: ").append(upper).append('\n');
+            }
             report.append("PASS: actual pending rows blank/disabled, toolbar separate, four comma contexts in both rows and four real candidate insertions.\n");
         }finally{ui(i,()->a.finish());}
     }

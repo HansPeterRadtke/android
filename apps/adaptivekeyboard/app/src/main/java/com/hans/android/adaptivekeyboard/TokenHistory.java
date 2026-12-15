@@ -149,11 +149,23 @@ public final class TokenHistory {
      * model, which already retains the preceding words. */
     synchronized List<String> predictForEditor(String preceding,String rawPrefix,int limit,
                                                java.util.function.Predicate<String> allowed){
-        boolean comma=",".equals(norm(preceding));
+        return predictForEditor(preceding,rawPrefix,limit,false,allowed);
+    }
+    /** When the lexical ranker already owns this predecessor's words,
+     * restrict to the symbols before taking the top-N. Otherwise frequent
+     * lexical transitions consume the symbol budget and disappear later. */
+    synchronized List<String> predictForEditor(String preceding,String rawPrefix,int limit,
+                                               boolean lexicalRankerOwnsWords,
+                                               java.util.function.Predicate<String> allowed){
+        boolean symbolsOnly=lexicalRankerOwnsWords||",".equals(norm(preceding));
         return predict(preceding,rawPrefix,limit,
-            word->allowed.test(word)&&(!comma||isSymbol(word)));
+            word->(!symbolsOnly||isSymbol(word))&&allowed.test(word));
     }
     public synchronized List<String> predictSymbols(String preceding,String rawPrefix,int limit){
+        return predictSymbols(preceding,rawPrefix,limit,word->true);
+    }
+    synchronized List<String> predictSymbols(String preceding,String rawPrefix,int limit,
+                                             java.util.function.Predicate<String> allowed){
         if(limit<=0)return Collections.emptyList();
         String a=norm(preceding),prefix=norm(rawPrefix);
         if(!prefix.isEmpty()&&!isSymbol(prefix))return Collections.emptyList();
@@ -161,7 +173,8 @@ public final class TokenHistory {
         Map<String,Integer> next=counts.getOrDefault(a,Collections.emptyMap());
         List<String> result=new ArrayList<>();
         for(Map.Entry<String,Integer> e:next.entrySet())
-            if(e.getValue()>0&&isSymbol(e.getKey())&&e.getKey().startsWith(prefix)&&!e.getKey().equals(prefix))
+            if(e.getValue()>0&&isSymbol(e.getKey())&&e.getKey().startsWith(prefix)&&
+                !e.getKey().equals(prefix)&&allowed.test(e.getKey()))
                 result.add(e.getKey());
         result.sort((x,y)->{
             int order=Integer.compare(next.get(y),next.get(x));
@@ -171,7 +184,7 @@ public final class TokenHistory {
             Map<String,Integer> overall=new HashMap<>();
             for(Map<String,Integer> after:counts.values())for(Map.Entry<String,Integer> entry:after.entrySet()){
                 String mark=entry.getKey();
-                if(mark.startsWith(prefix)&&!mark.equals(prefix)&&isSymbol(mark)&&entry.getValue()>0)
+                if(mark.startsWith(prefix)&&!mark.equals(prefix)&&isSymbol(mark)&&entry.getValue()>0&&allowed.test(mark))
                     overall.merge(mark,entry.getValue(),Integer::sum);
             }
             List<String> global=new ArrayList<>(overall.keySet());

@@ -75,6 +75,12 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(1),r -> {
             Thread t=new Thread(r,"keyboard-personal-predict");t.setDaemon(true);return t;
         },new ThreadPoolExecutor.DiscardOldestPolicy());
+    // Monitoring is a once-per-field operation, not a replaceable
+    // prediction task. A queued prediction must not evict its registration.
+    private final ThreadPoolExecutor monitorWorker=new ThreadPoolExecutor(1,1,0L,
+        TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(1),r -> {
+            Thread t=new Thread(r,"keyboard-editor-monitor");t.setDaemon(true);return t;
+        },new ThreadPoolExecutor.DiscardOldestPolicy());
     private Runnable scheduledSnapshot,scheduledNeural;
     private final java.util.ArrayList<TextView> letterViews=new java.util.ArrayList<>(40);
     private final java.util.ArrayList<String> letterNames=new java.util.ArrayList<>(40);
@@ -348,6 +354,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         neuralWorker.execute(localEngine::close);
         neuralWorker.shutdown();
         fastPredictWorker.shutdownNow();
+        monitorWorker.shutdownNow();
         germanCaseModel=null;
         englishPhrases=null;germanPhrases=null;englishSemantics=null;
         modelCatchup.clear();modelCatchupEnabled=false;
@@ -621,7 +628,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         android.view.inputmethod.ExtractedTextRequest request=new android.view.inputmethod.ExtractedTextRequest();
         request.token=token;request.hintMaxChars=4096;request.hintMaxLines=32;
         // A monitor request is made once per field, never once per key.
-        fastPredictWorker.execute(()->{
+        monitorWorker.execute(()->{
             android.view.inputmethod.ExtractedText extract;
             try{extract=ic.getExtractedText(request,InputConnection.GET_EXTRACTED_TEXT_MONITOR);}
             catch(Exception unavailable){return;}
@@ -1144,6 +1151,17 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             }
             long took=android.os.SystemClock.elapsedRealtimeNanos()-started;
             if(revision!=predictionRevision)return;
+            // Reconcile confirmed editor input before ranking. Expensive
+            // vocabulary work must not delay the durable receipt.
+            handler.post(() -> {
+                if(active!=this || revision!=predictionRevision)return;
+                uiSnapshotCount++;uiSnapshotTotalNs+=took;
+                uiSnapshotMaxNs=Math.max(uiSnapshotMaxNs,took);
+                if(observeEditor(snapshot)){refreshSuggestions();return;}
+                if(snapshot.hasSurroundingText){
+                    lastEditorSnapshot=snapshot;lastEditorSnapshotRevision=revision;
+                }
+            });
             String actualBefore=snapshot.before;
             String before=selectionSpacing.predictionText(actualBefore);
             boolean insideWord=!actualBefore.isEmpty()&&!snapshot.after.isEmpty() &&
@@ -1158,16 +1176,13 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             String tokenPrev=tokenContext.previous;
             boolean symbolPrefix=TokenHistory.isSymbol(tokenPrefix);
             PunctuationSuggestions punctuation=PunctuationSuggestions.forEditor(before);
-            List<String> tokens=tokenHistory.predictForEditor(tokenPrev,tokenPrefix,6,punctuation::allows);
-            // The primary word ranker has more context for an ordinary predecessor.
-            if(!context.previous.isEmpty() &&
-                TextContext.normalize(tokenPrev).equals(TextContext.normalize(context.previous))) {
-                // The word ranker handles word transitions; token history still
-                // owns explicitly learned punctuation and symbol transitions.
-                List<String> symbols=new ArrayList<>();
-                for(String item:tokens)if(TokenHistory.isSymbol(item))symbols.add(item);
-                tokens=symbols;
-            }
+            // The primary word ranker has more context for an ordinary
+            // predecessor. Select symbols directly rather than rank words
+            // into the same six places and discard them afterwards.
+            boolean lexicalRankerOwnsWords=!context.previous.isEmpty() &&
+                TextContext.normalize(tokenPrev).equals(TextContext.normalize(context.previous));
+            List<String> tokens=tokenHistory.predictForEditor(tokenPrev,tokenPrefix,6,
+                lexicalRankerOwnsWords,punctuation::allows);
             if(symbolPrefix) {
                 // A punctuation token is also a complete predecessor. Offer
                 // its observed next words immediately, without requiring a
@@ -1204,12 +1219,6 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             final long rankedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(active!=this || revision!=predictionRevision)return;
-                uiSnapshotCount++;uiSnapshotTotalNs+=took;
-                uiSnapshotMaxNs=Math.max(uiSnapshotMaxNs,took);
-                if(observeEditor(snapshot)){refreshSuggestions();return;}
-                if(snapshot.hasSurroundingText){
-                    lastEditorSnapshot=snapshot;lastEditorSnapshotRevision=revision;
-                }
                 updateAutoShiftFromText(actualBefore);
                 restoreSecondRowClicks();
                 updateSuggestionButtons(SuggestionSlots.compose(statistical,Collections.emptyList()),
@@ -1229,7 +1238,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 spellings.addAll(predictions.gemmaSpellingCandidates(context.prefix,
                     context.previous,context.beforePrevious,language,4));
             spellings.addAll(ranked);
-            final List<String> learnedMarks=tokenHistory.predictSymbols(tokenPrev,symbolPrefix?tokenPrefix:"",6);
+            final List<String> learnedMarks=tokenHistory.predictSymbols(tokenPrev,symbolPrefix?tokenPrefix:"",6,
+                punctuation::allows);
             final GemmaPrompt.Request localModelRequest=PersonalContextPrompt.request(
                 predictions,before,context,history,spellings)
                 .withSymbols(symbolPrefix?tokenPrefix:"",learnedMarks);

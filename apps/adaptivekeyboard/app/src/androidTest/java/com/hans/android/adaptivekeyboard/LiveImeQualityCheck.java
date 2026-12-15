@@ -61,7 +61,8 @@ final class LiveImeQualityCheck {
         return !a.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked() &&
             a.getSystemService(android.os.PowerManager.class).isInteractive() && !a.isFinishing();
     }
-    private static Candidate waitCenter(Instrumentation i,Activity activity,int editorId,int previousRevision,boolean guarded){
+    private static Candidate waitCenter(Instrumentation i,Activity activity,EditText field,String before,int previousRevision,boolean guarded){
+        int editorId=field.getId();
         long end=SystemClock.elapsedRealtime()+20000;
         AtomicReference<String> diagnostic=new AtomicReference<>("not bound");
         Candidate previous=null;long stableSince=0;
@@ -83,7 +84,12 @@ final class LiveImeQualityCheck {
                 boolean local=center!=null&&center.getLocalVisibleRect(visible);
                 if(center!=null)center.getLocationOnScreen(location);
                 diagnostic.set("inputViewShown="+service.isInputViewShown()+", expected="+editorId+", editor="+(editor==null?"none":editor.fieldId+"/"+editor.packageName)+", current="+rev+", rendered="+rendered+", previous="+previousRevision+", shown="+(center!=null&&center.isShown())+", attached="+(center!=null&&center.isAttachedToWindow())+", enabled="+(center!=null&&center.isEnabled())+", view="+value+", word="+words[4]+", desc="+(center==null?"":center.getContentDescription())+", location="+location[0]+","+location[1]+", size="+(center==null?"":center.getWidth()+"x"+center.getHeight())+", localVisible="+local+"/"+visible);
+                var spacing=(SuggestionSpacing)field(type,service,"selectionSpacing");
+                String predicted=(String)field(type,service,"lastSuggestionBefore");
                 if(editor==null||editor.fieldId!=editorId||!i.getTargetContext().getPackageName().equals(editor.packageName)||
+                    !field.hasFocus()||!before.contentEquals(field.getText())||
+                    field.getSelectionStart()!=field.length()||field.getSelectionEnd()!=field.length()||
+                    !nonLearning(service)||!predicted.equals(spacing.predictionText(before))||
                     !service.isInputViewShown()||rev==previousRevision||rendered!=rev||center==null||
                     !center.isAttachedToWindow()||!center.isShown()||!center.isEnabled())return;
                 if(value.isEmpty()||!value.equals(words[4])||!(PREFIX+value+LLM).contentEquals(center.getContentDescription()))return;
@@ -199,14 +205,13 @@ final class LiveImeQualityCheck {
                 Button start=button(activity.getWindow().getDecorView());
                 if(start==null||!start.performClick())throw new AssertionError("Trace start unavailable");
             });
-            int editorId=editor[0].getId();
             int previousRevision=-1;
             long previousAction=0;
             SystemClock.sleep(400);
             for(int n=0;n<20;n++){
                 String before=text(i,editor[0]);
                 if(n==0&&!seed.equals(before))throw new AssertionError("Seed text changed before prediction");
-                Candidate c=waitCenter(i,activity,editorId,previousRevision,guarded);
+                Candidate c=waitCenter(i,activity,editor[0],before,previousRevision,guarded);
                 if(previousAction>0)latencyMs.add(Math.max(0,(c.firstSeenNs-previousAction)/1_000_000L));
                 if(n==0&&(seed.endsWith("\n")||seed.endsWith("\r"))){
                     String actualPrompt=null,completed=null;
@@ -228,13 +233,33 @@ final class LiveImeQualityCheck {
                 else {previousAction=SystemClock.elapsedRealtimeNanos();touch(auto,c.bounds);}
                 long end=SystemClock.elapsedRealtime()+5000;String after=before;
                 while(after.equals(before)&&SystemClock.elapsedRealtime()<end){SystemClock.sleep(70);after=text(i,editor[0]);}
-                if(after.equals(before)||!after.endsWith(c.text))throw new AssertionError("Actual selected token did not enter editor: "+c.text+" / "+after);
+                if(after.equals(before)||!after.endsWith(c.text)){
+                    // Never replay a tap of uncertain effect. Record whether
+                    // the exact selected revision reached the click handler
+                    // and what the currently visible editor/row state is.
+                    report.append("Failed touch diagnostic: selected revision=").append(c.revision)
+                        .append(", traced=").append(traced(c)).append(", text unchanged=").append(after.equals(before))
+                        .append(", bounds=").append(c.bounds).append('\n');
+                    ui(i,()->{
+                        var s=(AdaptiveKeyboardService)field(AdaptiveKeyboardService.class,null,"active");
+                        if(s==null)return;
+                        var type=AdaptiveKeyboardService.class;
+                        report.append("After touch: revision=").append(field(type,s,"predictionRevision"))
+                            .append(", rendered=").append(field(type,s,"lastCandidateRevision"))
+                            .append(", context matches=").append(((String)field(type,s,"lastSuggestionBefore"))
+                                .equals(((SuggestionSpacing)field(type,s,"selectionSpacing")).predictionText(editor[0].getText().toString())))
+                            .append(", focused=").append(editor[0].hasFocus())
+                            .append(", caret=").append(editor[0].getSelectionStart()).append('/').append(editor[0].getSelectionEnd())
+                            .append(", shown=").append(s.isInputViewShown()).append('\n');
+                    });
+                    throw new AssertionError("Actual selected token did not enter editor: "+c.text+" / "+after);
+                }
                 if(!traced(c))throw new AssertionError("Missing matching trace for actual touch "+n);
                 previousRevision=c.revision;
                 steps.put(new JSONObject().put("revision",c.revision).put("position",4).put("before",before).put("selected",c.text).put("after",after));
                 // No artificial post-tap wait: poll for the next current result.
             }
-            Candidate last=waitCenter(i,activity,editorId,previousRevision,guarded);
+            Candidate last=waitCenter(i,activity,editor[0],text(i,editor[0]),previousRevision,guarded);
             latencyMs.add(Math.max(0,(last.firstSeenNs-previousAction)/1_000_000L));
             if(latencyMs.size()!=20)throw new AssertionError("Incomplete latency observations");
             PredictionTrace.stopAndReport();
