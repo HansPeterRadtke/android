@@ -124,13 +124,18 @@ public final class TokenHistory {
         return tokens==null?"":String.join(SEP,tokens);
     }
     public synchronized List<String> predict(String preceding,String rawPrefix,int limit) {
+        return predict(preceding,rawPrefix,limit,word->true);
+    }
+    // Filter impossible insertions before the evidence-ranked slot budget.
+    synchronized List<String> predict(String preceding,String rawPrefix,int limit,
+                                      java.util.function.Predicate<String> allowed) {
         String a=norm(preceding),prefix=norm(rawPrefix);
         if(a.isEmpty())a=START;
         Map<String,Integer> next=counts.get(a);
         if(next==null||limit<=0)return Collections.emptyList();
         List<String> ranked=new ArrayList<>();
         for(Map.Entry<String,Integer> e:next.entrySet())
-            if(e.getKey().startsWith(prefix) && e.getValue()>0)ranked.add(e.getKey());
+            if(e.getKey().startsWith(prefix) && e.getValue()>0&&allowed.test(e.getKey()))ranked.add(e.getKey());
         ranked.sort((x,y)->{
             int order=Integer.compare(next.get(y),next.get(x));
             return order!=0?order:x.compareTo(y);

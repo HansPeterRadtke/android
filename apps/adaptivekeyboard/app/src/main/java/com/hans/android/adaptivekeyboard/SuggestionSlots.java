@@ -21,7 +21,7 @@ final class SuggestionSlots {
         return out;
     }
     /** Blank upper ranks never shift LLM candidates into the upper row.
-     * Blank lower ranks are rendered as existing functional controls. */
+     * Unavailable ranks remain blank, disabled prediction slots. */
     static List<String> compose(List<String> statistics,List<String> llm) {
         List<String> out=new ArrayList<>(COUNT);
         Set<String> seen=new HashSet<>();

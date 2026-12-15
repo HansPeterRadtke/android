@@ -56,9 +56,10 @@ final class GemmaPrompt {
             if(!fragment.isEmpty()||completed.isEmpty())return this;
             String symbol=TokenHistory.isSymbol(prefix)?prefix:"";
             List<String> safe=new ArrayList<>();
+            PunctuationSuggestions punctuation=PunctuationSuggestions.forRequest(completed,symbol);
             for(String mark:marks){
                 if(safe.size()>=6)break;
-                if(TokenHistory.isSymbol(mark)&&mark.startsWith(symbol)&&!mark.equals(symbol)&&!safe.contains(mark))
+                if(TokenHistory.isSymbol(mark)&&mark.startsWith(symbol)&&punctuation.allows(mark)&&!safe.contains(mark))
                     safe.add(mark);
             }
             return new Request(prompt,completed,fragment,evidence,candidates,true,symbol,Collections.unmodifiableList(safe));
@@ -218,9 +219,10 @@ final class GemmaPrompt {
         TextContext completed=TextContext.fromBeforeCursor(request.completed+" ");
         String repeated=request.fragment.isEmpty()&&norm(completed.previous).equals(norm(completed.beforePrevious))?
             norm(completed.previous):"";
+        PunctuationSuggestions punctuation=PunctuationSuggestions.forRequest(request.completed,request.symbolPrefix);
         for(ScoredWord w:generated){
             boolean symbol=request.allowSymbols&&request.fragment.isEmpty()&&TokenHistory.isSymbol(w.word)&&
-                w.word.startsWith(request.symbolPrefix)&&!w.word.equals(request.symbolPrefix);
+                w.word.startsWith(request.symbolPrefix)&&punctuation.allows(w.word);
             if(!Double.isFinite(w.logProbability)||(!symbol&&
                 (!PersonalNextWords.valid(w.word)||!compatible(w.word,request.fragment))))continue;
             String key=norm(w.word);

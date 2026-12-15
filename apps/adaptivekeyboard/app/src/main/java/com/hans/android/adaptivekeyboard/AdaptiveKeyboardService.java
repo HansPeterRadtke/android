@@ -75,7 +75,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(1),r -> {
             Thread t=new Thread(r,"keyboard-personal-predict");t.setDaemon(true);return t;
         },new ThreadPoolExecutor.DiscardOldestPolicy());
-    private Runnable scheduledSnapshot,scheduledNeural,scheduledPendingControls;
+    private Runnable scheduledSnapshot,scheduledNeural;
     private final java.util.ArrayList<TextView> letterViews=new java.util.ArrayList<>(40);
     private final java.util.ArrayList<String> letterNames=new java.util.ArrayList<>(40);
     private volatile int observedRevision=0;
@@ -132,7 +132,6 @@ public final class AdaptiveKeyboardService extends InputMethodService {
     private boolean spaceDragged;
     private final TextView[] suggestions=new TextView[SuggestionSlots.COUNT];
     private final String[] visibleWords=new String[SuggestionSlots.COUNT];
-    private final String[] wordActions=new String[SuggestionSlots.COUNT];
     private String mode="letters",layoutBeforeGif="letters";
     private LinearLayout gifPane;
     private EditText gifField;
@@ -583,7 +582,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         // No suggestion from the previous editor may flash on a fresh field.
         lastCandidateRevision=-1;
         for(int i=0;i<suggestions.length;i++) {
-            visibleWords[i]="";wordActions[i]=null;
+            visibleWords[i]="";
             if(suggestions[i]!=null){suggestions[i].setText("");suggestions[i].setEnabled(false);}
         }
         if(root!=null){
@@ -1091,36 +1090,23 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         final long requestedAt=android.os.SystemClock.elapsedRealtimeNanos();
         if(scheduledSnapshot!=null)handler.removeCallbacks(scheduledSnapshot);
         if(scheduledNeural!=null)handler.removeCallbacks(scheduledNeural);
-        if(scheduledPendingControls!=null)handler.removeCallbacks(scheduledPendingControls);
+        // A new revision immediately invalidates both rows. Empty slots
+        // stay blank and disabled; tools live only in the dedicated toolbar.
+        clearPredictionRows();
         scheduledSnapshot=() -> calculateSuggestions(revision,requestedAt);
         handler.postDelayed(scheduledSnapshot,REFRESH_DELAY_MS);
-        // Slow editors and neural inference can take seconds. Never leave
-        // clickable suggestions that belong to the previous cursor context.
-        // Show genuine controls after a short grace period instead of flicker
-        // on every fast keystroke. No editor text or model IPC is required.
-        scheduledPendingControls=() -> {
-            if(revision!=predictionRevision || !KeyboardLayoutPolicy.predictsIn(mode) ||
-                typingSensitive() || privateMode ||
-                typingKind()==EditorPolicy.Kind.URI || typingKind()==EditorPolicy.Kind.EMAIL)return;
-            if(lastCandidateRevision!=revision)showPendingWordControls(revision);
-        };
-        handler.postDelayed(scheduledPendingControls,105);
     }
-    private void showPendingWordControls(int revision) {
-        if(revision!=predictionRevision)return;
-        lastCandidateRevision=revision;
+    private void clearPredictionRows(){
+        lastCandidateRevision=-1;
         lastRankedSuggestionWords=Collections.emptyList();
         lastSuggestionPrefix="";lastSuggestionBefore="";
-        String[] actions={"left","clipboard","right","emoji","gif","clipboard"};
-        String[] names={"←","📋","→","☻","GIF","📋"};
-        for(int i=0;i<suggestions.length;i++) {
+        for(int i=0;i<suggestions.length;i++){
             visibleWords[i]="";
-            wordActions[i]=actions[i];
             TextView button=suggestions[i];
             if(button==null)continue;
-            button.setText(names[i]);
-            button.setContentDescription("Funktion: "+actions[i]);
-            button.setEnabled(true);
+            if(button.length()!=0)button.setText("");
+            if(button.getContentDescription()!=null)button.setContentDescription(null);
+            if(button.isEnabled())button.setEnabled(false);
         }
     }
 
@@ -1171,7 +1157,8 @@ public final class AdaptiveKeyboardService extends InputMethodService {
             String tokenPrefix=tokenContext.prefix;
             String tokenPrev=tokenContext.previous;
             boolean symbolPrefix=TokenHistory.isSymbol(tokenPrefix);
-            List<String> tokens=tokenHistory.predict(tokenPrev,tokenPrefix,6);
+            PunctuationSuggestions punctuation=PunctuationSuggestions.forEditor(before);
+            List<String> tokens=tokenHistory.predict(tokenPrev,tokenPrefix,6,punctuation::allows);
             // The primary word ranker has more context for an ordinary predecessor.
             if(!context.previous.isEmpty() &&
                 TextContext.normalize(tokenPrev).equals(TextContext.normalize(context.previous))) {
@@ -1186,7 +1173,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                 // its observed next words immediately, without requiring a
                 // space, alongside longer punctuation-run completions.
                 tokens=SuggestionMixer.merge(tokens,
-                    tokenHistory.predict(tokenPrefix,"",6),6,"");
+                    tokenHistory.predict(tokenPrefix,"",6,punctuation::allows),6,"");
             }
             final String filterPrefix=symbolPrefix?"":tokenPrefix;
             final List<String> tokenChoices=tokens;
@@ -1211,7 +1198,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                         context.beforePrevious,semanticScores,language,6),6,filterPrefix);
             // Publish only the upper statistical row immediately. The lower
             // row cannot contain a statistical prediction, even while waiting.
-            final List<String> statistical=SuggestionSlots.upper(ranked);
+            final List<String> statistical=SuggestionSlots.upper(punctuation.filter(ranked));
             final long rankedAt=android.os.SystemClock.elapsedRealtimeNanos();
             handler.post(() -> {
                 if(active!=this || revision!=predictionRevision)return;
@@ -1272,7 +1259,7 @@ public final class AdaptiveKeyboardService extends InputMethodService {
                                 KeyboardLayoutPolicy.predictsIn(mode)){
                                 updateLlmRow(lower,revision);
                                 if(traceTicket>=0&&isolatedQualityField()&&lastCandidateRevision==revision)
-                                    PredictionTrace.record(traceTicket,revision,"context_statistics_symbols_058",
+                                    PredictionTrace.record(traceTicket,revision,"context_statistics_symbols_059",
                                         localModelRequest,statistical,generated,lower,
                                         Arrays.asList(visibleWords.clone()),metrics);
                                 if(!lower.isEmpty()&&metrics[4]>0&&lastCandidateRevision==revision){
@@ -1316,13 +1303,15 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         String prefix=lastSuggestionPrefix,before=lastSuggestionBefore;
         String language=LanguageContext.detect(before,predictions);
         GermanCaseModel casing=germanCaseModel;
+        PunctuationSuggestions punctuation=PunctuationSuggestions.forEditor(before);
         for(int position=first;position<end;position++) {
             int rankedPosition=SuggestionSlots.rankForPosition(position);
             if(rankedPosition>=ranked.size()||ranked.get(rankedPosition).isEmpty()) {
                 visibleWords[position]="";continue;
             }
             if(TokenHistory.isSymbol(ranked.get(rankedPosition))){
-                visibleWords[position]=ranked.get(rankedPosition);
+                String mark=ranked.get(rankedPosition);
+                visibleWords[position]=punctuation.allows(mark)?mark:"";
                 continue;
             }
             String candidate=CommonLexiconCase.canonical(ranked.get(rankedPosition),language);
@@ -1342,36 +1331,24 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         for(int i=first;i<end;i++) {
             String value=visibleWords[i];
             if(!value.isEmpty()) {
-                wordActions[i]=null;
                 suggestions[i].setText(value);
                 suggestions[i].setContentDescription("Wortvorschlag: "+value+
                     (i<SuggestionSlots.ROW_COUNT?" (Statistik)":" (LLM)"));
                 suggestions[i].setEnabled(true);
-            } else if(!typingSensitive() && !privateMode && KeyboardLayoutPolicy.predictsIn(mode)) {
-                String[] actions={"left","clipboard","right","emoji","gif","clipboard"};
-                String[] names={"←","📋","→","☻","GIF","📋"};
-                wordActions[i]=actions[i];
-                suggestions[i].setText(names[i]);
-                suggestions[i].setContentDescription("Funktion: "+actions[i]);
-                suggestions[i].setEnabled(true);
             } else {
-                wordActions[i]=null;
-                suggestions[i].setText(i==1?(sensitive?"Privates Feld":
-                    privateMode?"Privatmodus":""):"");
-                suggestions[i].setContentDescription(suggestions[i].getText());
+                // Prediction rows never contain navigation or toolbar tools,
+                // even if inference is unavailable or returns too few words.
+                String status=i==1?(sensitive?"Privates Feld":
+                    privateMode?"Privatmodus":""):"";
+                suggestions[i].setText(status);
+                suggestions[i].setContentDescription(status.isEmpty()?null:status);
                 suggestions[i].setEnabled(false);
             }
         }
     }
-    /** Empty prediction slots remain useful controls, not empty or fake text. */
     private void clickWordSlot(int position) {
-        if(position<0 || position>=wordActions.length)return;
-        String action=wordActions[position];
-        if("left".equals(action)) {arrow(KeyEvent.KEYCODE_DPAD_LEFT);return;}
-        if("right".equals(action)) {arrow(KeyEvent.KEYCODE_DPAD_RIGHT);return;}
-        if("clipboard".equals(action)||"emoji".equals(action)||"gif".equals(action)) {
-            showMode(action);return;
-        }
+        if(position<0||position>=suggestions.length||lastCandidateRevision!=predictionRevision||
+            suggestions[position]==null||!suggestions[position].isEnabled())return;
         chooseSuggestion(position);
     }
     private void chooseSuggestion(int position) {
@@ -1386,6 +1363,10 @@ public final class AdaptiveKeyboardService extends InputMethodService {
         // Never apply a cached completion to an editor that changed before
         // the tap. This also protects against delayed remote observations.
         if(!lastSuggestionBefore.equals(selectionSpacing.predictionText(actualBefore))){
+            refreshSuggestions();return;
+        }
+        // Recheck actual text at the insertion boundary too.
+        if(!PunctuationSuggestions.forEditor(selectionSpacing.predictionText(actualBefore)).allows(chosen)){
             refreshSuggestions();return;
         }
         if(isolatedQualityField())

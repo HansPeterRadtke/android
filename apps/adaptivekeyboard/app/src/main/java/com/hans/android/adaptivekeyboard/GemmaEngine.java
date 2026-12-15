@@ -100,11 +100,13 @@ final class GemmaEngine implements AutoCloseable {
             lastMetrics=nativeMetrics(handle);
             List<GemmaPrompt.ScoredWord> result=new ArrayList<>();
             if(raw==null)return result;
+            PunctuationSuggestions punctuation=PunctuationSuggestions.forRequest(request.completed,request.symbolPrefix);
             for(byte[] b:raw){
                 String s=new String(b,StandardCharsets.UTF_8);int split=s.lastIndexOf('\t');
                 if(split<=0)continue;
                 String word=s.substring(0,split);double score=Double.parseDouble(s.substring(split+1));
-                if((PersonalNextWords.valid(word)||(request.allowSymbols&&TokenHistory.isSymbol(word)))&&Double.isFinite(score))
+                if((PersonalNextWords.valid(word)||(request.allowSymbols&&TokenHistory.isSymbol(word)&&
+                    punctuation.allows(word)))&&Double.isFinite(score))
                     result.add(new GemmaPrompt.ScoredWord(word,score));
             }
             if(request.allowSymbols){

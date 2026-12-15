@@ -552,6 +552,10 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
     @Override public void onStart(){
         StringBuilder report=new StringBuilder();Bundle result=new Bundle();
         try{
+            if(args!=null&&"true".equals(args.getString("prediction_presentation_only"))){
+                PredictionPresentationCheck.run(this,report,"true".equals(args.getString("physical_isolated")));
+                result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(args!=null&&"true".equals(args.getString("confirmed_input_only"))){
                 ConfirmedInputCheck.run(this,report);
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
