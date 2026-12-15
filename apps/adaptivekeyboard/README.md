@@ -1,6 +1,12 @@
 # KontextTastatur — local adaptive German Android IME
 
-## Current version 0.59.0 — punctuation and independent prediction-row presentation (December 15, 2026)
+## Current version 0.60.0 — cached personalized topic preparation (December 15, 2026)
+
+- Cache the derived English and German topic lists, invalidating on confirmed learning, undo, restored counts, relevant dictionary changes and diagnostic-profile changes. The underlying counts, ranking, model and independent prediction rows are unchanged.
+- All 272 JVM tests and all seven Android instrumentation suites passed; original emulator packages, database, preferences and default IME were restored. The host benchmark at 1,749 learned terms measured median topic computation of 5,637 microseconds versus 1.145 microseconds on a cache hit; this is a component benchmark, not typing-to-display latency. Sixty learning/undo cycles preserved exact results.
+- Published signed upgrade `kontexttastatur-0.60.0-debug.apk` in Nitro Explorer; evidence: `/data/var/keyboard-gemma-270m-test/topic-cache-20261215/`. Physical verification of this version is separate. Global comma-transition statistics and repetitive writing remain quality issues.
+
+## Version 0.59.0 — punctuation and independent prediction-row presentation (December 15, 2026)
 
 - Both prediction rows now clear and disable their slots when the editor revision changes. Empty or pending slots never substitute toolbar actions. GIF, emoji, clipboard and cursor controls stay in the dedicated toolbar; URL/email shortcuts retain their dedicated editor policy. The statistical row renders first and is not rewritten when independent neural results arrive.
 - Invalid punctuation proposals are filtered before the statistical and neural candidate budgets, checked again when rendered and validated against the actual editor context before insertion. A comma cannot be repeated or expanded to another prose separator immediately after a comma, including after horizontal whitespace. Intentional manually typed punctuation, legitimate exclamation/question/ellipsis runs, closing brackets and technical symbols remain supported. Existing learned counts, schema and model weights are retained.

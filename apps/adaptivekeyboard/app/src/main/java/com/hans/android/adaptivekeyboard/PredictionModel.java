@@ -88,8 +88,17 @@ public final class PredictionModel {
     // Derived in-memory view only. Persisted inclusive/manual/selected
     // counts and exact-context statistical ranking remain unchanged.
     private Map<String,Integer> diagnosticTopicDiscounts;
+    // Derived only from the language lexicon, confirmed word totals,
+    // message-opening counts and diagnostic discount. Reusing the result
+    // while a user types a partial word avoids a full vocabulary scan.
+    private List<String> englishSubjectTerms,germanSubjectTerms;
+    private void invalidateSubjectTerms(){
+        englishSubjectTerms=null;germanSubjectTerms=null;
+    }
     private void invalidateDiagnosticProfile(String b,String a,String w){
-        if(HistoricalDiagnosticProfile.relevant(b,a,w))diagnosticTopicDiscounts=null;
+        if(HistoricalDiagnosticProfile.relevant(b,a,w)){
+            diagnosticTopicDiscounts=null;invalidateSubjectTerms();
+        }
     }
     synchronized Map<String,Integer> diagnosticTopicDiscounts(){
         if(diagnosticTopicDiscounts==null)
@@ -132,6 +141,7 @@ public final class PredictionModel {
     public synchronized void addBaseWord(String value,int rank,String language) {
         String k=norm(value);
         if(!PersonalNextWords.valid(value))return;
+        if(learnedKeys.contains(k))invalidateSubjectTerms();
         Word w=words.get(k);
         if(w==null){w=new Word(value);words.put(k,w);indexDirty=true;
             commonPrefixCache.clear();}
@@ -163,6 +173,7 @@ public final class PredictionModel {
         cachedLegacyOpenings=null;
         String word=norm(raw),a=norm(prev),b=norm(prev2),prefix=norm(pref);
         if(!PersonalNextWords.valid(raw))return null;
+        invalidateSubjectTerms();
         // At a real sentence start no previous word is present. Record the
         // confirmed first word explicitly; never infer it from a dictionary.
         if(a.isEmpty()&&b.isEmpty())a=SENTENCE_START;
@@ -230,7 +241,7 @@ public final class PredictionModel {
     }
     public synchronized void undo(Event e) {
         if(e==null)return;
-        cachedLegacyOpenings=null;
+        cachedLegacyOpenings=null;invalidateSubjectTerms();
         Word w=words.get(e.word);
         commonPrefixCache.clear();
         if(w!=null){
@@ -270,6 +281,7 @@ public final class PredictionModel {
     public synchronized void restoreWord(String surface,int typed,int selected,long lastUsedMs) {
         cachedLegacyOpenings=null;
         if(!PersonalNextWords.valid(surface))return;
+        invalidateSubjectTerms();
         String k=norm(surface);
         Word w=words.get(k);
         if(w==null){w=new Word(surface);words.put(k,w);indexDirty=true;}
@@ -284,6 +296,7 @@ public final class PredictionModel {
     synchronized void restorePair(String a,String word,int count,int manual,int selected) {
         cachedLegacyOpenings=null;
         if(count>0 && PersonalNextWords.valid(word)){
+            if(SENTENCE_START.equals(a))invalidateSubjectTerms();
             pairs.put(key(a,word),count);rememberNext(a,"",word);
             setSources(pairSources,key(a,word),count,manual,selected);
         }
@@ -337,7 +350,7 @@ public final class PredictionModel {
 
     /** Reset private learning without dropping the bundled base dictionary. */
     public synchronized void clearLearningData() {
-        cachedLegacyOpenings=null;
+        cachedLegacyOpenings=null;invalidateSubjectTerms();
         java.util.Iterator<Map.Entry<String,Word>> iter=words.entrySet().iterator();
         while(iter.hasNext()) {
             Word w=iter.next().getValue();
@@ -577,6 +590,20 @@ public final class PredictionModel {
     /** Observed topic vocabulary, without invented
      * historical sentences or model-score bonuses. */
     synchronized List<String> subjectTerms(String language){
+        // Keep the original ranking and returned-list ownership. Only the
+        // two actual language routes are cached; any other input retains
+        // the original computation.
+        if("en".equals(language)){
+            if(englishSubjectTerms==null)englishSubjectTerms=computeSubjectTerms(language);
+            return new ArrayList<>(englishSubjectTerms);
+        }
+        if("de".equals(language)){
+            if(germanSubjectTerms==null)germanSubjectTerms=computeSubjectTerms(language);
+            return new ArrayList<>(germanSubjectTerms);
+        }
+        return computeSubjectTerms(language);
+    }
+    private List<String> computeSubjectTerms(String language){
         Map<String,Integer> diagnostic=diagnosticTopicDiscounts();
         Map<String,Double> scores=new HashMap<>();
         Map<String,String> forms=new HashMap<>();
