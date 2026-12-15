@@ -20,9 +20,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Actual touchscreen selections in the app-owned isolated editor.
- * Explicit emulator-only test: the host selects/restores the test IME and
- * independently verifies the unchanged original learning database. */
+/** Actual repeated suggestion selections in the app-owned isolated editor.
+ * Emulator uses touchscreen injection; explicitly authorized device tests
+ * use guarded clicks on the actual suggestion view instead of screen-wide
+ * injection. The host verifies the unchanged original learning database. */
 final class LiveImeQualityCheck {
     private static final String FIELD="quality_test_editor";
     private static final String START="Testaufzeichnung starten";
@@ -33,7 +34,10 @@ final class LiveImeQualityCheck {
         final String text;
         final Rect bounds;
         final int revision;
-        Candidate(String text,Rect bounds,int revision){this.text=text;this.bounds=bounds;this.revision=revision;}
+        final long firstSeenNs;
+        Candidate(String text,Rect bounds,int revision,long firstSeenNs){
+            this.text=text;this.bounds=bounds;this.revision=revision;this.firstSeenNs=firstSeenNs;
+        }
     }
     private static void ui(Instrumentation i,Runnable r){
         AtomicReference<Throwable> fail=new AtomicReference<>();
@@ -53,13 +57,18 @@ final class LiveImeQualityCheck {
         try{Field f=type.getDeclaredField(name);f.setAccessible(true);return f.get(instance);}
         catch(ReflectiveOperationException e){throw new AssertionError("Test observation unavailable: "+name,e);}
     }
-    private static Candidate waitCenter(Instrumentation i,int editorId,int previousRevision){
+    private static boolean interactive(Activity a){
+        return !a.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked() &&
+            a.getSystemService(android.os.PowerManager.class).isInteractive() && !a.isFinishing();
+    }
+    private static Candidate waitCenter(Instrumentation i,Activity activity,int editorId,int previousRevision,boolean guarded){
         long end=SystemClock.elapsedRealtime()+20000;
         AtomicReference<String> diagnostic=new AtomicReference<>("not bound");
         Candidate previous=null;long stableSince=0;
         while(SystemClock.elapsedRealtime()<end){
             AtomicReference<Candidate> result=new AtomicReference<>();
             ui(i,()->{
+                if(guarded&&!interactive(activity))throw new AssertionError("Device no longer unlocked and interactive");
                 Class<?> type=AdaptiveKeyboardService.class;
                 AdaptiveKeyboardService service=(AdaptiveKeyboardService)field(type,null,"active");
                 if(service==null)return;
@@ -85,12 +94,13 @@ final class LiveImeQualityCheck {
                 service.getDisplay().getRealSize(screen);
                 int x=location[0]+center.getWidth()/2,y=location[1]+center.getHeight()/2;
                 if(!local||center.getWidth()<=0||center.getHeight()<=0||x<0||y<0||x>=screen.x||y>=screen.y)return;
-                result.set(new Candidate(value,new Rect(location[0],location[1],location[0]+center.getWidth(),location[1]+center.getHeight()),rev));
+                result.set(new Candidate(value,new Rect(location[0],location[1],location[0]+center.getWidth(),location[1]+center.getHeight()),rev,SystemClock.elapsedRealtimeNanos()));
             });
             Candidate current=result.get();long now=SystemClock.elapsedRealtime();
             // Do not tap an intermediate render while delayed editor selection
             // callbacks are still invalidating its revision.
             if(current!=null&&previous!=null&&current.revision==previous.revision&&current.text.equals(previous.text)&&current.bounds.equals(previous.bounds)){
+                current=new Candidate(current.text,current.bounds,current.revision,previous.firstSeenNs);
                 if(now-stableSince>=300)return current;
             }else stableSince=now;
             previous=current;
@@ -121,17 +131,65 @@ final class LiveImeQualityCheck {
             if(action==MotionEvent.ACTION_DOWN)SystemClock.sleep(25);
         }
     }
-    static void run(Instrumentation i,StringBuilder report,String seed)throws Exception{
+    private static boolean nonLearning(AdaptiveKeyboardService s){
+        try {
+            var method=AdaptiveKeyboardService.class.getDeclaredMethod("learnsMessageText");
+            method.setAccessible(true);
+            return Boolean.FALSE.equals(method.invoke(s));
+        } catch(ReflectiveOperationException e){throw new AssertionError("Cannot verify non-learning mode",e);}
+    }
+    private static long guardedClick(Instrumentation i,Activity a,EditText editor,String before,Candidate c){
+        AtomicReference<Long> started=new AtomicReference<>();
+        ui(i,()->{
+            Class<?> type=AdaptiveKeyboardService.class;
+            var s=(AdaptiveKeyboardService)field(type,null,"active");
+            var info=s==null?null:s.getCurrentInputEditorInfo();
+            if(!interactive(a)||!editor.hasFocus()||!before.contentEquals(editor.getText())||
+                editor.getSelectionStart()!=editor.length()||editor.getSelectionEnd()!=editor.length()||
+                info==null||info.fieldId!=editor.getId()||
+                !a.getPackageName().equals(info.packageName)||!s.isInputViewShown()||!nonLearning(s)||
+                !Integer.valueOf(c.revision).equals(field(type,s,"predictionRevision"))||
+                !Integer.valueOf(c.revision).equals(field(type,s,"lastCandidateRevision")))
+                throw new AssertionError("Isolated editor or current revision changed before click");
+            TextView[] views=(TextView[])field(type,s,"suggestions");
+            TextView center=views[4];
+            if(center==null||!center.isAttachedToWindow()||!center.isShown()||!center.isEnabled()||
+                !c.text.contentEquals(center.getText())||!(PREFIX+c.text+LLM).contentEquals(center.getContentDescription()))
+                throw new AssertionError("Suggestion view changed before click");
+            String context=(String)field(type,s,"lastSuggestionBefore");
+            var spacing=(SuggestionSpacing)field(type,s,"selectionSpacing");
+            if(!context.equals(spacing.predictionText(before)))throw new AssertionError("Displayed context does not match editor");
+            var policy=PunctuationSuggestions.forEditor(context);
+            java.util.Set<String> seen=new java.util.HashSet<>();
+            for(int n=0;n<views.length;n++){
+                TextView v=views[n];String value=v.getText().toString();
+                if(value.isEmpty()){
+                    if(v.isEnabled())throw new AssertionError("Clickable empty slot");
+                }else if(!v.isEnabled()||!(PREFIX+value+(n<3?" (Statistik)":LLM)).contentEquals(v.getContentDescription())||
+                    !policy.allows(value)||!seen.add(TextContext.normalize(value)))
+                    throw new AssertionError("Invalid prediction row slot "+n);
+            }
+            started.set(SystemClock.elapsedRealtimeNanos());
+            if(!center.performClick())throw new AssertionError("Actual suggestion click failed");
+        });
+        return started.get();
+    }
+    static void run(Instrumentation i,StringBuilder report,String seed,boolean guarded)throws Exception{
         if(seed==null||seed.length()>250||seed.trim().isEmpty())throw new AssertionError("Invalid isolated fixture");
         String fingerprint=android.os.Build.FINGERPRINT;
-        if(!fingerprint.contains("generic")&&!fingerprint.contains("sdk_gphone"))throw new AssertionError("Emulator-only test");
+        boolean emu=fingerprint.contains("generic")||fingerprint.contains("sdk_gphone");
+        if(!emu&&!guarded)throw new AssertionError("Physical test requires explicit guarded mode");
+        if(guarded&&(i.getTargetContext().getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()||
+            !i.getTargetContext().getSystemService(android.os.PowerManager.class).isInteractive()))
+            throw new AssertionError("Device must be unlocked and interactive before starting");
         String expected=i.getTargetContext().getPackageName()+"/.AdaptiveKeyboardService";
         if(!expected.equals(Settings.Secure.getString(i.getTargetContext().getContentResolver(),Settings.Secure.DEFAULT_INPUT_METHOD)))
             throw new AssertionError("Select test IME before running");
-        UiAutomation auto=i.getUiAutomation();
+        UiAutomation auto=guarded?null:i.getUiAutomation();
         Intent intent=new Intent(i.getTargetContext(),SettingsActivity.class);intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity activity=i.startActivitySync(intent);EditText[] editor=new EditText[1];
         JSONArray steps=new JSONArray();
+        java.util.List<Long> latencyMs=new java.util.ArrayList<>();
         try{
             i.waitForIdleSync();
             ui(i,()->{
@@ -143,11 +201,13 @@ final class LiveImeQualityCheck {
             });
             int editorId=editor[0].getId();
             int previousRevision=-1;
+            long previousAction=0;
             SystemClock.sleep(400);
             for(int n=0;n<20;n++){
                 String before=text(i,editor[0]);
                 if(n==0&&!seed.equals(before))throw new AssertionError("Seed text changed before prediction");
-                Candidate c=waitCenter(i,editorId,previousRevision);
+                Candidate c=waitCenter(i,activity,editorId,previousRevision,guarded);
+                if(previousAction>0)latencyMs.add(Math.max(0,(c.firstSeenNs-previousAction)/1_000_000L));
                 if(n==0&&(seed.endsWith("\n")||seed.endsWith("\r"))){
                     String actualPrompt=null,completed=null;
                     synchronized(PredictionTrace.class){
@@ -164,20 +224,26 @@ final class LiveImeQualityCheck {
                     if(!seed.equals(completed)||actualPrompt==null||!actualPrompt.endsWith(seed))throw new AssertionError("Actual IME prompt lost line separator");
                     report.append("PASS: actual first IME prediction retains the exact line separator in its trace.\n");
                 }
-                touch(auto,c.bounds);
+                if(guarded)previousAction=guardedClick(i,activity,editor[0],before,c);
+                else {previousAction=SystemClock.elapsedRealtimeNanos();touch(auto,c.bounds);}
                 long end=SystemClock.elapsedRealtime()+5000;String after=before;
                 while(after.equals(before)&&SystemClock.elapsedRealtime()<end){SystemClock.sleep(70);after=text(i,editor[0]);}
                 if(after.equals(before)||!after.endsWith(c.text))throw new AssertionError("Actual selected token did not enter editor: "+c.text+" / "+after);
                 if(!traced(c))throw new AssertionError("Missing matching trace for actual touch "+n);
                 previousRevision=c.revision;
                 steps.put(new JSONObject().put("revision",c.revision).put("position",4).put("before",before).put("selected",c.text).put("after",after));
-                SystemClock.sleep(250); // new context revision and fresh lower row
+                // No artificial post-tap wait: poll for the next current result.
             }
-            waitCenter(i,editorId,previousRevision);
+            Candidate last=waitCenter(i,activity,editorId,previousRevision,guarded);
+            latencyMs.add(Math.max(0,(last.firstSeenNs-previousAction)/1_000_000L));
+            if(latencyMs.size()!=20)throw new AssertionError("Incomplete latency observations");
             PredictionTrace.stopAndReport();
+            report.append("Tap to first observation of subsequently stable lower center (ms; includes polling overhead): ").append(latencyMs).append('\n');
+            report.append("Latest revision-to-display numeric diagnostics (no editor text):\n").append(PredictionTimings.debugReport()).append('\n');
             report.append("Actual twenty consecutive highest-ranked lower-row selections: ").append(text(i,editor[0])).append('\n');
             report.append("Steps: ").append(steps.toString()).append('\n');
-            report.append("PASS: twenty real touchscreen selections, matching visible candidates, editor insertions and recorded trace taps.\n");
+            report.append(guarded?"PASS: twenty guarded actual view selections":"PASS: twenty real touchscreen selections")
+                .append(", matching visible candidates, editor insertions and recorded trace taps.\n");
         }catch(Throwable failure){
             // Failure evidence is captured only from the isolated test activity.
             report.append("Completed verified selections: ").append(steps.toString()).append('\n');

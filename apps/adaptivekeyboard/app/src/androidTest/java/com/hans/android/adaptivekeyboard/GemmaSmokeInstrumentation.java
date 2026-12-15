@@ -577,7 +577,7 @@ public final class GemmaSmokeInstrumentation extends Instrumentation {
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
             }
             if(args!=null&&"true".equals(args.getString("live_quality_only"))){
-                LiveImeQualityCheck.run(this,report,args.getString("live_seed","I love watching animated pictures because "));
+                LiveImeQualityCheck.run(this,report,args.getString("live_seed","I love watching animated pictures because "),"true".equals(args.getString("physical_isolated")));
                 result.putString("stream",report.toString());finish(Activity.RESULT_OK,result);return;
             }
             if(args!=null&&"true".equals(args.getString("statistics_only"))){
