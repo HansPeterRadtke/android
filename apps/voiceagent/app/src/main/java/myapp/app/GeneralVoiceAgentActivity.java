@@ -485,10 +485,17 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
 
   @Override protected void onVoiceClientStatus(String state) {
     currentState=state;
-    if(visual!=null)visual.state(state);
-    runOnUiThread(this::onVoiceClientConnectionChanged);
-    if("UNAVAILABLE".equals(state) && needsPairing())
+    // The base transport can report READY while it is merely idle/offline.
+    // For the default private endpoint that must never overwrite the more
+    // important fact that this phone still lacks its Keystore credential.
+    // Keep pairing truth visible until the credential is actually installed.
+    if (needsPairing()) {
+      if(visual!=null)visual.state("UNAVAILABLE");
       pairingStatus("Tap Connect to authorize this phone in Raspi.");
+    } else {
+      if(visual!=null)visual.state(state);
+    }
+    runOnUiThread(this::onVoiceClientConnectionChanged);
   }
 
   private Bitmap loadBoundedImage(Uri uri) throws Exception {
