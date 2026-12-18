@@ -717,7 +717,7 @@ public final class GeneralVoiceAgentActivity extends MainActivity {
   @Override protected void onResume() {
     super.onResume();
     pairingForeground = true;
-    if(visual!=null)visual.state(currentState);
+    if(visual!=null)visual.state(needsPairing() ? "UNAVAILABLE" : currentState);
     if(VoiceCredentialVault.configured(this)) {
       reconnectVoiceClientAfterProvisioning();
     }
